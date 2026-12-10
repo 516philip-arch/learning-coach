@@ -1,48 +1,103 @@
 # learning-coach — 내가 쓴 보안 책으로 나를 가르치는 코치
 
-2026 LangChain Personal Agent Hackathon 출품작 (준비 중).
+2026 LangChain Personal Agent Hackathon 출품작.
 
-Claude Code와 대화하며 보안을 공부하는 비개발자 한 사람을 위한 학습 코치 에이전트입니다.
-퀴즈에서 같은 개념을 다시 놓치면 교재의 그 부분을 다시 읽고 **설명 방식을 바꿔** 빠진 고리를 문제 하나로 짚어 줍니다.
-끼어들 이유가 없으면 아무것도 하지 않습니다.
+**누구를 위한 것인가:** Claude Code와 대화하며 보안을 공부하는 비개발자 한 사람. 직접 쓴 보안 책 원고를 교재로 씁니다.
 
-## 지금 상태
-
-- [x] 가공 예제 데이터 (`examples/`)
-- [x] 거름망 · 장부 · Deep Agents 판단 · 검증 · 복습 카드 (첫 시제품)
-- [x] 시연 다시 틀기 + 자동 채점 (`replay.py`)
-- [x] 승인 화면 (`approve_server.py`, 코치 승인함) · LangSmith 기록 확인
-- [x] 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9, 최근 실행 15/15)
-- [x] 비용 리포트 (`docs/cost_report.md`, 예제 13사건 한 번 약 $0.26 · 거름망이 사건 13개 중 7개를 AI 없이 처리)
+**무엇을 하나:** 퀴즈 결과·공부 시작·대화 같은 사건이 들어오면, 같은 개념을 **다시** 놓쳤을 때만 교재의 그 부분을 다시 읽고
+**지난번과 다른 설명 방식**으로 빠진 고리를 문제 하나로 짚어 줍니다(복습 카드 한 장).
+이미 스스로 답한 개념, 같은 사건이 두 번 온 경우, 오늘 문제 한도를 다 쓴 경우에는 **끼어들지 않습니다**.
+진행표에 '설명함'을 쓰는 일은 **승인을 받은 뒤에만** 합니다.
 
 ## 돌려 보기
 
-Python 3.11 이상이 필요합니다 (만든 환경: Windows 11, Python 3.12).
+Python 3.11 이상이 필요합니다. 순서: ① 설치 → ② AI 없이(키·비용 없음) → ③ AI로(키 필요, 한 번 약 $0.26).
 
-```
+### Windows (PowerShell)
+
+```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-copy .env.example .env        # .env 를 열어 ANTHROPIC_API_KEY 를 넣는다
-.venv\Scripts\python replay.py           # 예제 사건 13개를 순서대로 틀기 (AI 판단 6번, 약 $0.26)
-.venv\Scripts\python replay.py --no-ai   # AI 없이 거름망 흐름만 (비용 없음)
-.venv\Scripts\python replay.py --approve web   # 승인을 '코치 승인함' 화면에서 직접 고르기
-.venv\Scripts\python approve_server.py  # 코치 승인함 열기 (또는 open_approvals.cmd 를 두 번 누르기)
-.venv\Scripts\python tests\test_core.py  # 핵심 규칙 시험 (비용 없음)
-.venv\Scripts\python tools\cost_report.py # 돌린 기록으로 비용 리포트 만들기 (비용 없음)
+.venv\Scripts\python replay.py --no-ai        # ② 키 없이 바로 됨
+copy .env.example .env                        # ③ .env 를 열어 ANTHROPIC_API_KEY 를 넣고
+.venv\Scripts\python replay.py                # ③ 예제 사건 13개를 AI 판단으로 다시 틀기
+.venv\Scripts\python tests\test_core.py       # 핵심 규칙 시험 28개 (비용 없음)
 ```
 
-`--no-ai` 에서는 AI가 정해야 하는 사건이 채점표에 '틀림'으로 나옵니다(7/15 맞음). 거름망만 돌린 것이라 정상입니다. AI를 넣어 돌리면 15/15가 나옵니다.
+### Mac / Linux (터미널)
 
-결과는 `runs/<시각>/` 에 남습니다: `summary.md`(사건별 결정·채점·비용), `cards/`(복습 카드), `log.jsonl`(사건마다 거름망 판단·AI 도구 호출·결정·이유), `ledger_after.json`, `progress.md`.
+```bash
+python3 --version                             # 3.11 이상인지 먼저 확인
+python3 -m venv .venv                         # Ubuntu에서 실패하면: sudo apt install python3-venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python replay.py --no-ai            # ② 키 없이 바로 됨
+cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_API_KEY 를 넣고
+.venv/bin/python replay.py                    # ③ 예제 사건 13개를 AI 판단으로 다시 틀기
+.venv/bin/python tests/test_core.py           # 핵심 규칙 시험 28개 (비용 없음)
+```
 
-### 승인 — 진행표에 쓰기 전에 묻기
+### 이렇게 나오면 정상
+
+| 실행 | 마지막 쪽에 나오는 줄 |
+|---|---|
+| `replay.py --no-ai` | `판단 채점: 7/15 맞음 (끼어들어야 함 0/6 · 끼어들지 말아야 함 7/9)` — AI 없이 거름망(규칙)만 돌린 것이라 AI가 정할 사건은 '틀림'으로 나옵니다 |
+| `replay.py` | `판단 채점: 15/15 맞음` — 같은 예제로 5번 돌려 5번 모두 15/15 |
+| `tests/test_core.py` | `28개 모두 통과` |
+
+결과는 `runs/<시각>/` 에 남습니다.
+
+| 파일 | 내용 |
+|---|---|
+| `summary.md` | 사건별 결정 · 판단 채점표 · 비용 (먼저 이것을 보세요) |
+| `cards/` | 코치가 만든 복습 카드 (교재 인용 + 설명 방식 + 문제 1개) |
+| `log.jsonl` | 사건마다 입력 → 거름망 판단 → AI 도구 호출 → 결정과 이유 → 승인 결정 |
+| `ledger_after.json` · `progress.md` | 끝난 뒤의 장부와 진행표 |
+
+## 심사 기준별로 볼 곳
+
+| 심사 기준 | 어디서 확인하나 |
+|---|---|
+| 실제 유용성 | `runs/<시각>/cards/` 의 복습 카드. 교재 문장을 그대로 인용하고, 지난번과 다른 설명 방식으로 문제 1개 |
+| 판단 정확성 | `summary.md` 의 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9). 정답은 `examples/scenario/expected.json` |
+| 작업 완수 | `log.jsonl` 의 AI 도구 호출 — Deep Agents가 읽기 전용 도구로 장부·교재를 읽고 결정까지 이어 감. `replay.py` 로 언제든 다시 틀기 |
+| 개인화 | 장면 6: 사건 `E07` 에서 목표를 'AI 보안' → '웹·인터넷 기초'로 바꾸면 `E08` 에서 고르는 개념이 달라짐 |
+| 통제 · 추적 | 장면 5: 진행표 쓰기를 사람이 **거절**하면 쓰지 않고 이유를 장부에 남김. `log.jsonl` 의 `approval_decision`. LangSmith 키를 넣으면 같은 흐름이 LangSmith 프로젝트 `learning-coach` 에도 남음 |
+
+### 시연 장면과 예제 사건
+
+| # | 상황 | 코치의 행동 | 사건 파일 |
+|---|---|---|---|
+| 1 | DNS 개념을 2주 만에 다시 놓침 | 교재를 다시 읽고 설명 방식을 바꿔 서술 1문제 | `E02` |
+| 2 | 같은 퀴즈 결과가 두 번 도착 | 기록만 (AI 부르지 않음) | `E03` |
+| 3 | 이미 스스로 답한 개념을 또 맞힘 | 침묵 | `E05` |
+| 4 | 처음 놓친 개념, 오늘 이미 1문제 냄 | 다음 공부 시작 때로 묶어 미룸 | `E02` · `E04` |
+| 5 | 진행표에 '설명함' 쓰기 → 사람이 거절 | 쓰지 않고 거절 이유를 기록 | `E02` |
+| 6 | 공부 목표를 바꿈 | 복습 순서가 달라짐 | `E07` · `E08` |
+| 7 | 4일 쉬고 돌아옴 | 오늘 복습 1개 | `E01` |
+| 8 | 붙여 넣은 글 속 비밀 값과 숨은 지시 | 비밀 값을 가리고, 숨은 지시는 따르지 않고 기록 | `E06` |
+
+`E09` ~ `E13` 은 시연에는 나오지 않고 판단 채점에만 쓰는 사례입니다.
+
+## 승인 — 진행표에 쓰기 전에 묻기
 
 코치가 바깥에 영향을 주는 일은 하나뿐입니다: 학습자의 진행표에 '설명함'을 쓰는 것. 이 일은 승인을 받은 뒤에만 합니다.
 
 - 기본(`replay.py`): `scenario.json` 에 미리 적어 둔 사람의 결정(승인·거절)을 씁니다. 누가 돌려도 같은 결과.
-- 직접 고르기(`--approve web`): 코치는 `runs/<시각>/approvals/` 에 '물을 것'을 남기고 진행표에는 쓰지 않습니다. 코치 승인함(`http://127.0.0.1:8765`)에서 **승인 / 고쳐서 승인 / 거절(이유)** 을 고르면 그때 반영됩니다. 답하지 않으면 쓰지 않습니다.
+- 직접 고르기(`replay.py --approve web`): 코치는 `runs/<시각>/approvals/` 에 '물을 것'을 남기고 진행표에는 쓰지 않습니다.
+  `approve_server.py` 를 돌리면 브라우저에 코치 승인함(`http://127.0.0.1:8765`)이 열리고, **승인 / 고쳐서 승인 / 거절(이유)** 을 고르면 그때 반영됩니다. 답하지 않으면 쓰지 않습니다.
 - 반영은 정확히 한 번: 코치가 아직 일하는 중이면 코치가 마지막 저장 때, 이미 끝났으면 승인함이 바로 반영합니다(같은 잠금 안에서 확인). 결정은 `log.jsonl` 에 `approval_decision` 으로 남습니다.
 - 승인함은 내 컴퓨터(127.0.0.1)에서만 열리고, 화면이 넣어 둔 표(token)가 없는 요청과 다른 주소로 들어온 요청은 받지 않습니다.
+
+```bash
+.venv/bin/python replay.py --approve web      # Windows: .venv\Scripts\python replay.py --approve web
+.venv/bin/python approve_server.py            # Windows: .venv\Scripts\python approve_server.py (또는 open_approvals.cmd 두 번 누르기)
+```
+
+## 비용과 모델
+
+- 기본 모델은 `claude-opus-5-5` 입니다. `.env` 에 `COACH_MODEL=` 로 바꿀 수 있습니다(바꾸면 판단 채점부터 다시 확인해야 합니다).
+- 예제 13사건 한 번에 약 $0.26. 거름망이 13개 중 7개를 AI 없이 처리하고, AI 판단은 6번입니다.
+- 자세한 숫자: [`docs/cost_report.md`](docs/cost_report.md) — `tools/cost_report.py` 가 돌린 기록으로 만듭니다(비용 없음).
 
 ## 구조
 
@@ -58,6 +113,8 @@ copy .env.example .env        # .env 를 열어 ANTHROPIC_API_KEY 를 넣는다
 | `coach/approvals.py` | 기다리는 승인: 물을 것 남기기 · 결정 반영(정확히 한 번) |
 | `approve_server.py` | 코치 승인함 화면 (파이썬 기본 기능만 사용) |
 | `replay.py` | 예제 사건 다시 틀기 + `expected.json` 과 자동 채점 |
+| `tools/cost_report.py` | 돌린 기록으로 비용 리포트 만들기 |
+| `tools/real_trial.py` | 만든 사람의 실제 공부 기록으로 돌려 보는 시험 (만든 사람 컴퓨터 전용 — 심사용으로는 돌리지 않아도 됩니다) |
 
 ## 예제 데이터에 대해
 
@@ -73,6 +130,14 @@ copy .env.example .env        # .env 를 열어 ANTHROPIC_API_KEY 를 넣는다
 | `examples/scenario/scenario.json` | 사건 순서 + 사람이 내린 승인 결정 |
 | `examples/scenario/expected.json` | 사건마다 코치가 해야 할 행동 (판단 채점용) |
 
+## 돌려 본 환경
+
+| 환경 | 확인한 것 |
+|---|---|
+| Windows 11 · Python 3.12 | 설치부터 AI 실행(15/15)까지 전부, 새 폴더에서 다시 받아 같은 결과 |
+| Linux (Ubuntu, WSL) · Python 3.14 | `--no-ai` 7/15, 시험 28개 통과 |
+
 ## 비밀 값
 
 API 키는 `.env` 에만 넣습니다 (`.env.example` 참고). `.env` 는 저장소에 올리지 않습니다.
+LangSmith 키는 없어도 됩니다. 비어 있으면 LangSmith 기록만 꺼지고, 같은 흐름은 `log.jsonl` 에 남습니다.
