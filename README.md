@@ -60,13 +60,11 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 
 ## 심사 기준별로 볼 곳
 
-| 심사&nbsp;기준 | 어디서 확인하나 |
-|---|---|
-| 실제&nbsp;유용성 | `runs/<시각>/cards/` 의 복습 카드. 교재 문장을 그대로 인용하고, 지난번과 다른 설명 방식으로 문제 1개 |
-| 판단&nbsp;정확성 | `summary.md` 의 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9). 정답은 `examples/scenario/expected.json` |
-| 작업&nbsp;완수 | `log.jsonl` 의 AI 도구 호출 — Deep Agents가 읽기 전용 도구로 장부·교재를 읽고 결정까지 이어 감. `replay.py` 로 언제든 다시 틀기 |
-| 개인화 | 장면 6: 사건 `E07` 에서 목표를 'AI 보안' → '웹·인터넷 기초'로 바꾸면 `E08` 에서 고르는 개념이 달라짐 |
-| 통제&nbsp;·&nbsp;추적 | 장면 5: 진행표 쓰기를 사람이 **거절**하면 쓰지 않고 이유를 장부에 남김. `log.jsonl` 의 `approval_decision`. LangSmith 키를 넣으면 같은 흐름이 LangSmith 프로젝트 `learning-coach` 에도 남음 |
+- **실제 유용성** — `runs/<시각>/cards/` 의 복습 카드. 교재 문장을 그대로 인용하고, 지난번과 다른 설명 방식으로 문제 1개
+- **판단 정확성** — `summary.md` 의 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9). 정답은 `examples/scenario/expected.json`
+- **작업 완수** — `log.jsonl` 의 AI 도구 호출. Deep Agents가 읽기 전용 도구로 장부·교재를 읽고 결정까지 이어 감. `replay.py` 로 언제든 다시 틀기
+- **개인화** — 장면 6: 사건 `E07` 에서 목표를 'AI 보안' → '웹·인터넷 기초'로 바꾸면 `E08` 에서 고르는 개념이 달라짐
+- **통제 · 추적** — 장면 5: 진행표 쓰기를 사람이 **거절**하면 쓰지 않고 이유를 장부에 남김. `log.jsonl` 의 `approval_decision`. LangSmith 키를 넣으면 같은 흐름이 LangSmith 프로젝트 `learning-coach` 에도 남음
 
 ### 시연 장면과 예제 사건
 
