@@ -432,6 +432,48 @@ def test_approval_screen_blocks_foreign_requests():
             server.server_close()
 
 
+def test_added_grading_cases_reach_ai_as_intended():
+    """판단 채점용 사건(E09~E13): AI에 넘어가기 전까지의 규칙 부분이 기대 결과에 적힌 대로인가."""
+    import coach.pipeline as pl
+
+    scenario = load_json(EX / "scenario" / "scenario.json")
+    seen = {}
+
+    def fake_judge(ledger, profile, event, situation, candidates, textbook_dir):
+        seen[event["event_id"]] = {c["concept_id"]: c["format"] for c in candidates}
+        # 고르지 않고 모두 미룸 → 실제 실행처럼 묶음이 쌓여 브리핑까지 이어진다
+        return Decision(action="bundle", reason="시험", bundle_ids=list(seen[event["event_id"]])), {"tokens_in": 0}
+
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        coach.use_ai = True
+        original = pl.judge
+        pl.judge = fake_judge
+        try:
+            out = {}
+            for rel in scenario["events"]:
+                o = coach.handle(load_json(EX / "scenario" / rel))
+                out.setdefault(o["event_id"], o)
+        finally:
+            pl.judge = original
+        assert out["Q-1121"]["decision"] == "record_only" and "Q-1121" not in seen  # 다 맞힘 → AI 안 부름
+        assert seen["Q-1122"] == {"C07": "서술"}  # '스스로 답함'이어도 다시 놓치면 후보, 두 번째라 서술
+        assert "T-1123-2100" in seen  # 문제를 안 낸 날의 브리핑은 묶음을 AI에 넘긴다
+        assert out["CHAT-1124-01"]["decision"] == "silent"
+        assert seen["Q-1124"] == {"C13": "서술", "C15": "서술"}  # 무게·횟수가 같은 두 후보
+        sig = [s for s in coach.ledger.data["signals"] if s["event"] == "CHAT-1124-01"]
+        assert [(s["concept_id"], s["attached_by"]) for s in sig] == [("C15", "그날 퀴즈 3번 답")]
+
+
+def test_ai_does_not_see_human_notes():
+    """예제 사건의 '_why' 메모(채점 정답이 적혀 있음)는 AI가 읽는 사건 기록에서 빠진다."""
+    from coach.judge import for_ai
+
+    ev = for_ai(_event("E13_quiz_result_signal_tiebreak.json"))
+    assert "_why" not in json.dumps(ev, ensure_ascii=False)
+    assert ev["payload"]["items"][2]["concept_id"] == "C15"  # 내용은 그대로
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]

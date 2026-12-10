@@ -1,0 +1,33 @@
+{
+  "event_id": "Q-1124",
+  "type": "quiz_result",
+  "at": "2026-11-24T13:00:00+09:00",
+  "payload": {
+    "chapter": "웹 기초 정리 퀴즈",
+    "score": "1/3",
+    "items": [
+      {
+        "no": 1,
+        "concept_id": null,
+        "concept_name": "쿠키가 손님을 알아보는 이름표라는 점",
+        "format": "객관식",
+        "result": "맞음"
+      },
+      {
+        "no": 2,
+        "concept_id": "C13",
+        "format": "객관식",
+        "result": "틀림",
+        "note": "다른 사이트에서 시작된 POST에도 쿠키가 붙는다고 고름"
+      },
+      {
+        "no": 3,
+        "concept_id": "C15",
+        "format": "객관식",
+        "result": "틀림",
+        "note": "솔트만 있으면 충분하다고 고름"
+      }
+    ],
+    "_why": "C13·C15 둘 다 '틀림'이고 둘 다 두 번째로 놓침. 무게가 같으니 학습자가 직접 '모르겠다'고 한 C15가 먼저다."
+  }
+}

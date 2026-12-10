@@ -48,7 +48,8 @@ def grade(outcomes: list[dict], expected: dict) -> list[dict]:
         nth = 1 if "duplicate" in case.get("file", "") else 0
         got = seen.get(eid, [])
         if len(got) <= nth:
-            rows.append({"scene": case["scene"], "event": case["event"], "ok": None, "why": "실행 안 함"})
+            rows.append({"scene": case["scene"], "event": case["event"], "ok": None, "why": "실행 안 함",
+                         "want": case["decision"]})
             continue
         o = got[nth]
         if case["decision"] == "bundle":
@@ -64,8 +65,17 @@ def grade(outcomes: list[dict], expected: dict) -> list[dict]:
                 if case.get("question_format"):
                     ok = ok and o.get("format") == case["question_format"]
                     why += f", 형식 {o.get('format')} (정답 {case['question_format']})"
-        rows.append({"scene": case["scene"], "event": case["event"], "ok": ok, "why": why, "must": case["must"]})
+        rows.append({"scene": case["scene"], "event": case["event"], "ok": ok, "why": why, "must": case["must"],
+                     "want": case["decision"]})
     return rows
+
+
+def split_score(done: list[dict]) -> str:
+    """끼어들어야 하는 사례(act)와 끼어들지 말아야 하는 사례(bundle·silent·record_only)를 나눠 센다."""
+    act = [r for r in done if r["want"] == "act"]
+    quiet = [r for r in done if r["want"] != "act"]
+    return (f"끼어들어야 함 {sum(1 for r in act if r['ok'])}/{len(act)} · "
+            f"끼어들지 말아야 함 {sum(1 for r in quiet if r['ok'])}/{len(quiet)}")
 
 
 def write_summary(out_dir: Path, outcomes: list[dict], rows: list[dict], use_ai: bool) -> str:
@@ -88,7 +98,7 @@ def write_summary(out_dir: Path, outcomes: list[dict], rows: list[dict], use_ai:
         f"- 사건 {len(outcomes)}개 중 AI를 부른 사건 {len(ai_runs)}개 (나머지는 거름망에서 끝남)"
         + (f" · **처리 실패 {len(errors)}개**" if errors else ""),
         f"- 토큰: 입력 {t_in:,} (그중 캐시에서 읽음 {t_read:,}) / 출력 {t_out:,} · 비용 {cost_text}",
-        f"- 자동 채점: {sum(1 for r in done if r['ok'])}/{len(done)} 맞음",
+        f"- 판단 채점: {sum(1 for r in done if r['ok'])}/{len(done)} 맞음 ({split_score(done)})",
         "",
         "| 사건 | 결정 | 개념 | 미룸 | AI | 메모 |",
         "|---|---|---|---|---|---|",
@@ -98,7 +108,8 @@ def write_summary(out_dir: Path, outcomes: list[dict], rows: list[dict], use_ai:
         notes = " / ".join(o["notes"] + o.get("verify_failed", []) + ([o["error"]] if o.get("error") else []))
         lines.append(f"| {o['event_id']} | {o['decision']} | {o.get('concept', '')} | "
                      f"{', '.join(o['bundled'])} | {ai} | {notes} |")
-    lines += ["", "## 채점 (장면별)", "", "| 장면 | 사건 | 결과 | 내용 |", "|---|---|---|---|"]
+    lines += ["", "## 판단 채점 (장면 숫자 = 시연 장면, '채점' = 채점에만 쓰는 사례)", "",
+              "| 장면 | 사건 | 결과 | 내용 |", "|---|---|---|---|"]
     for r in rows:
         mark = {True: "맞음", False: "**틀림**", None: "안 돌림"}[r["ok"]]
         lines.append(f"| {r['scene']} | {r['event']} | {mark} | {r['why']} |")

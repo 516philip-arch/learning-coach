@@ -61,6 +61,16 @@ class Decision(BaseModel):
     bundle_ids: list[str] = Field(default_factory=list, description="다음 공부 시작 때로 미룰 개념 번호들")
 
 
+def for_ai(value):
+    """사람이 보라고 단 메모(_why·_note 처럼 '_'로 시작하는 칸)를 뺀다.
+    예제 파일의 메모에는 채점 정답이 적혀 있어, AI가 읽으면 판단 채점이 공정하지 않다."""
+    if isinstance(value, dict):
+        return {k: for_ai(v) for k, v in value.items() if not k.startswith("_")}
+    if isinstance(value, list):
+        return [for_ai(v) for v in value]
+    return value
+
+
 def build_agent(ledger: Ledger, event: dict, textbook_dir: Path):
     from deepagents import FilesystemPermission, create_deep_agent
     from deepagents.backends import FilesystemBackend
@@ -83,7 +93,7 @@ def build_agent(ledger: Ledger, event: dict, textbook_dir: Path):
         """이번 사건의 원래 기록을 읽는다."""
         if event_id != event["event_id"]:
             return "지금 판단 중인 사건만 읽을 수 있습니다."
-        return json.dumps(event, ensure_ascii=False)
+        return json.dumps(for_ai(event), ensure_ascii=False)
 
     model = ChatAnthropic(model=model_name(), max_tokens=16000)
     return create_deep_agent(

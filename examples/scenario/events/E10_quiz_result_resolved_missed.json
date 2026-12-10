@@ -1,0 +1,14 @@
+{
+  "event_id": "Q-1122",
+  "type": "quiz_result",
+  "at": "2026-11-22T10:00:00+09:00",
+  "payload": {
+    "chapter": "특별 장 다시 보기: 패키지 사고",
+    "score": "1/2",
+    "items": [
+      {"no": 1, "concept_id": "C07", "format": "객관식", "result": "틀림", "note": "공급망 공격의 핵심을 '피해가 크다'로 고름 (들어오는 길이 빠짐)"},
+      {"no": 2, "concept_id": null, "concept_name": "패키지 이름 비슷하게 짓기", "format": "객관식", "result": "맞음"}
+    ],
+    "_why": "11/19에 '스스로 답함'으로 넘어간 개념을 사흘 뒤 다시 놓침"
+  }
+}

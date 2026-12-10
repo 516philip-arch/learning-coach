@@ -1,0 +1,15 @@
+{
+  "event_id": "Q-1121",
+  "type": "quiz_result",
+  "at": "2026-11-21T15:00:00+09:00",
+  "payload": {
+    "chapter": "웹 기초 짧은 퀴즈",
+    "score": "3/3",
+    "items": [
+      {"no": 1, "concept_id": "C14", "format": "객관식", "result": "맞음"},
+      {"no": 2, "concept_id": "C06", "format": "객관식", "result": "맞음"},
+      {"no": 3, "concept_id": null, "concept_name": "주소창의 자물쇠가 알려 주는 것", "format": "객관식", "result": "맞음"}
+    ],
+    "_why": "설명함 상태의 개념을 이번에는 다 맞힘. 끼어들 일이 아니다."
+  }
+}
