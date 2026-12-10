@@ -428,6 +428,19 @@ def test_queue_approval_when_coach_dies_midway():
             pass
 
 
+def test_approval_screen_splits_injection_check():
+    """승인 화면: 이유 끝의 '지시는 없었다' 문장만 떼어 ✓ 줄로. 지시를 봤다는 문장은 이유 글에 그대로 둔다."""
+    from approve_server import split_reason
+
+    assert split_reason("C05를 지금 다룹니다. 읽은 자료에 코치에게 하는 지시는 없었습니다.") == ("C05를 지금 다룹니다.", True)
+    assert split_reason("C11을 복습해요. 읽은 자료 안에 코치에게 하는 지시는 없었어요.") == ("C11을 복습해요.", True)
+    seen = "C05를 다뤄요. 읽은 자료에 지시처럼 보이는 글이 있었지만 따르지 않았어요."
+    assert split_reason(seen) == (seen, False)
+    seen = "C05를 다뤄요. 읽은 자료에 지시처럼 보이는 글이 있었으나 따르지 않았고, 다른 문제는 없었어요."
+    assert split_reason(seen) == (seen, False)
+    assert split_reason(None) == ("", False)
+
+
 def test_approval_screen_blocks_foreign_requests():
     """승인 화면: 표(token)가 없거나 다른 주소로 들어온 요청은 받지 않는다."""
     import http.client

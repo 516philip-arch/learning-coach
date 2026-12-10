@@ -39,6 +39,19 @@ def nice_day(day: str | None) -> str:
         return esc(day)
 
 
+# 판단 이유 끝에 붙는 '읽은 자료에 지시가 없었다'는 한 문장 — 이유 글과 떼어 따로 보인다
+NO_INJECTION = re.compile(r"\s*읽은 자료[^.]*?지시[^.]*?없었(?:습니다|어요|다)\.?\s*$")
+
+
+def split_reason(reason: str | None) -> tuple[str, bool]:
+    """(이유 글, 지시 점검 문장이 있었는지)."""
+    text = reason or ""
+    m = NO_INJECTION.search(text)
+    if not m or any(w in m.group() for w in ("있었", "있지만", "따르지", "무시")):  # 지시를 봤다는 말이면 숨기지 않는다
+        return text, False
+    return text[:m.start()].rstrip(), True
+
+
 def after_label(before: str | None, after: str | None) -> str:
     """'설명함 (2026-11-18, 코치)' → '설명함 · 11/18 코치가 다시 설명' — 이미 같은 상태일 때도 무엇이 바뀌는지 보이게."""
     m = re.fullmatch(r"(.+?) \((\d{4})-(\d{2})-(\d{2}), 코치\)", after or "")
@@ -83,6 +96,8 @@ h2 { font-size:18px; margin:32px 0 12px; }
 .newbar a { color:inherit; font-weight:600; }
 .item { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px 22px; margin-bottom:16px; }
 .meta { color:var(--muted); font-size:13px; margin:0; }
+.check { color:var(--muted); font-size:13px; margin:-4px 0 12px; }
+.check::before { content:"✓ "; color:var(--accent); font-weight:700; }
 .item h3 { font-size:20px; margin:4px 0 12px; text-wrap:balance; }
 .change { display:flex; align-items:center; gap:10px; flex-wrap:wrap; background:var(--bg);
           border-radius:8px; padding:12px 14px; margin:0 0 14px; }
@@ -155,6 +170,8 @@ def render_item(req: dict, token: str) -> str:
         <p><b>문제 ({esc(req.get("format"))}):</b> {esc(req.get("question"))}</p>
         {f"<ol>{choices}</ol>" if choices else ""}
       </details>"""
+    reason, checked = split_reason(req.get("reason"))
+    check = '<p class="check">읽은 자료에 코치에게 몰래 시키는 글은 없었어요</p>' if checked else ""
     return f"""
     <article class="item">
       <p class="meta">{nice_day(req.get("day"))} 공부 · 사건 {esc(req["event_id"])}</p>
@@ -164,7 +181,8 @@ def render_item(req: dict, token: str) -> str:
         <span class="pill">{esc(req.get("before"))}</span><span aria-hidden="true">→</span>
         <span class="pill after">{esc(after_label(req.get("before"), req.get("after")))}</span>
       </div>
-      <p class="why"><b>코치가 이 개념을 고른 이유</b>{esc(req.get("reason"))}</p>
+      <p class="why"><b>코치가 이 개념을 고른 이유</b>{esc(reason)}</p>
+      {check}
       {card}
       <div class="actions">
         <form method="post" action="/decide">{hidden}<input type="hidden" name="verdict" value="approve">
