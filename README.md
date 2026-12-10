@@ -11,11 +11,14 @@
 
 ## 돌려 보기
 
-Python 3.11 이상이 필요합니다. 순서: ① 설치 → ② AI 없이(키·비용 없음) → ③ AI로(키 필요, 한 번 약 $0.26).
+Python 3.11 이상이 필요합니다. 순서: ① 받기·설치 → ② AI 없이(키·비용 없음) → ③ AI로(키 필요, 한 번 약 $0.26).
+git이 없으면 이 페이지의 **Code → Download ZIP** 으로 받아 압축을 푼 폴더에서 `python -m venv` 줄부터 하면 됩니다.
 
 ### Windows (PowerShell)
 
 ```powershell
+git clone https://github.com/516philip-arch/learning-coach.git
+cd learning-coach
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 .venv\Scripts\python replay.py --no-ai        # ② 키 없이 바로 됨
@@ -27,6 +30,8 @@ copy .env.example .env                        # ③ .env 를 열어 ANTHROPIC_AP
 ### Mac / Linux (터미널)
 
 ```bash
+git clone https://github.com/516philip-arch/learning-coach.git
+cd learning-coach
 python3 --version                             # 3.11 이상인지 먼저 확인
 python3 -m venv .venv                         # Ubuntu에서 실패하면: sudo apt install python3-venv
 .venv/bin/pip install -r requirements.txt
@@ -141,3 +146,7 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 
 API 키는 `.env` 에만 넣습니다 (`.env.example` 참고). `.env` 는 저장소에 올리지 않습니다.
 LangSmith 키는 없어도 됩니다. 비어 있으면 LangSmith 기록만 꺼지고, 같은 흐름은 `log.jsonl` 에 남습니다.
+
+## 라이선스
+
+[MIT](LICENSE)
