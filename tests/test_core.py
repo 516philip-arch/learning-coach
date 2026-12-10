@@ -107,6 +107,61 @@ def test_ai_silent_is_respected():
             pl.judge = original
 
 
+def test_real_world_redaction():
+    """실제 대화 기록에서 찾은 것: 폴더 경로 속 사용자 이름, 회사 폴더 이름."""
+    clean, n = redact(r'cd "C:\Users\홍길동\OneDrive\바탕 화면\가나회사_폴더"', ["가나회사"])
+    assert "홍길동" not in clean and "가나회사" not in clean and n == 2, clean
+    assert redact("/Users/kim/project")[0] == "/Users/[가린 이름]/project"
+
+
+def test_confusion_signal_real_wording():
+    """실제 기록에는 '헷갈려요' 대신 '모르겠습니다 … 자세히 설명해 주세요'가 나왔다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        ev = {"event_id": "CHAT-T", "type": "chat_update", "at": "2026-11-20T10:00:00+09:00",
+              "payload": {"messages": [
+                  {"role": "user", "text": "2. 모르겠습니다. 어떻게 끼워 넣는지 자세히 설명해 주세요."},
+                  {"role": "user", "text": "다 고쳤어요."}]}}
+        o = coach.handle(ev)
+        assert len(coach.ledger.data["signals"]) == 1, o
+        assert any("신호 1개" in n for n in o["notes"]), o["notes"]
+
+
+def test_same_concept_twice_in_one_quiz():
+    """실제 퀴즈: 한 퀴즈에서 같은 개념을 두 문항 놓침 → 후보는 하나, 묶음에도 한 번만."""
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        ev = _event("E02_quiz_result.json")
+        ev["event_id"] = "Q-T"
+        ev["payload"]["items"].append({"no": 8, "concept_id": "C12", "format": "서술", "result": "반"})
+        o = coach.handle(ev)  # AI 없이: 첫 후보를 고르고(검증에서 걸려 침묵) 나머지는 묶음
+        ids = [g["concept"] for g in o["gate"] if g["verdict"] == "candidate"]
+        assert ids.count("C12") == 2  # 거름망 기록은 문항마다 남는다
+        assert o["bundled"].count("C12") <= 1 and len(o["bundled"]) == len(set(o["bundled"])), o["bundled"]
+        c12 = coach.ledger.concept("C12")
+        # 한 퀴즈에서 두 문항 놓쳐도 '놓친 퀴즈'는 하나, 리셋 전 횟수도 덮어쓰지 않는다
+        assert coach.ledger.miss_count(c12) == len({h["quiz"] for h in c12["history"] if h["result"] in ("반", "틀림", "모름")})
+        assert sum(1 for h in c12["history"] if h["quiz"] == "Q-T") == 2
+        before = load_json(EX / "ledger.json")
+        old = next(c for c in before["concepts"] if c["id"] == "C12")
+        if any(h["result"] in ("반", "틀림", "모름") for h in old["history"]):
+            assert c12["mentions_before_reset"] == old["mentions"], c12
+
+
+def test_private_words_everywhere():
+    """개인 정보 단어는 대소문자와 상관없이, 대화가 아닌 사건에서도 가린다."""
+    assert "Haneul" not in redact("Haneul 마트", ["haneul"])[0]
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        coach.private_words = ["가나회사"]
+        ev = _event("E02_quiz_result.json")
+        ev["event_id"] = "Q-P"
+        ev["payload"]["items"][1]["note"] = "가나회사 폴더에서 푼 문제"
+        coach.handle(ev)
+        log = (Path(d) / "log.jsonl").read_text(encoding="utf-8")
+        assert "가나회사" not in json.dumps(coach.ledger.data, ensure_ascii=False) and "가나회사" not in log
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]

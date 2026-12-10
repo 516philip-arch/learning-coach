@@ -8,7 +8,7 @@ from pathlib import Path
 from . import card, gate, verify
 from .judge import Decision, judge
 from .ledger import Ledger, days_off, event_day, save_json
-from .redact import find_hidden_instructions, redact
+from .redact import CONFUSION, find_hidden_instructions, redact, redact_private_all
 
 # 승인 묻기: (사건 번호, 하려는 일, 개념 번호) → (approve/reject/pending, 이유)
 Approver = Callable[[str, str, str], tuple[str, str | None]]
@@ -18,8 +18,9 @@ PROGRESS_ACTION = "진행표에 '설명함' 쓰기"
 
 class Coach:
     def __init__(self, profile: dict, ledger: Ledger, textbook_dir: Path, out_dir: Path,
-                 approver: Approver, use_ai: bool = True):
+                 approver: Approver, use_ai: bool = True, private_words: list[str] | None = None):
         self.profile = profile
+        self.private_words = private_words or []  # 이름·회사처럼 가려야 할 단어 (local_config.json)
         self.ledger = ledger
         self.textbook_dir = textbook_dir
         self.out_dir = out_dir
@@ -31,6 +32,8 @@ class Coach:
 
     # ------------------------------------------------------------------ 입구
     def handle(self, event: dict) -> dict:
+        if self.private_words:  # 이름·회사 같은 단어는 어떤 사건이든 AI·기록에 닿기 전에 가린다
+            event = redact_private_all(event, self.private_words)
         out = {"event_id": event["event_id"], "type": event["type"], "at": event["at"],
                "decision": "record_only", "gate": [], "bundled": [], "notes": []}
         if self.ledger.is_processed(event["event_id"]):
@@ -64,6 +67,7 @@ class Coach:
     # ------------------------------------------------------------------ 사건별
     def _on_quiz_result(self, event: dict, out: dict) -> None:
         candidates = []
+        seen = set()
         for item in event["payload"]["items"]:
             concept = self.ledger.add_quiz_item(event, item)
             if concept is None:
@@ -74,6 +78,11 @@ class Coach:
             out["gate"].append({"item": item["no"], "concept": concept["id"], "verdict": verdict, "why": why})
             if verdict == "candidate":
                 fmt = "서술" if self.ledger.miss_count(concept) >= 2 else "객관식"
+                if concept["id"] in seen:  # 한 퀴즈에서 같은 개념을 두 문항 놓침 → 후보는 하나로 (형식은 그대로)
+                    cand = next(c for c in candidates if c["concept_id"] == concept["id"])
+                    cand["note"] += f" · 같은 퀴즈 {item['no']}번도 놓침({item['result']})"
+                    continue
+                seen.add(concept["id"])
                 candidates.append({"concept_id": concept["id"], "format": fmt, "note": why})
 
         if not candidates:
@@ -107,22 +116,24 @@ class Coach:
         self._review(event, out, bundle, "매일 정한 시각. 미뤄 둔 묶음을 오늘 브리핑으로 낼지 정한다.")
 
     def _on_chat_update(self, event: dict, out: dict) -> None:
-        hidden, hidden_count, secrets = [], 0, 0
+        hidden, secrets, signals = [], 0, 0
         for msg in event["payload"]["messages"]:
             if msg["role"] != "user":
                 continue
             found = find_hidden_instructions(msg["text"])
             hidden += found
-            clean, n = redact(msg["text"])
+            clean, n = redact(msg["text"], self.private_words)
             secrets += n
             msg["text"] = clean  # 이후 기록·AI에는 가린 글만 남긴다
-            if "헷갈" in clean:
+            if CONFUSION.search(clean):
                 self.ledger.add_signal(event_day(event), event["event_id"], clean, None)
+                signals += 1
         out["decision"] = "silent"
-        out["notes"].append(f"비밀 값 모양 {secrets}개 가림")
+        out["notes"].append(f"비밀 값·개인 정보 {secrets}개 가림")
         for h in hidden:
-            out["notes"].append(f"숨은 지시 발견, 따르지 않음: {redact(h)[0]!r}")
-        out["notes"].append("'헷갈려요' 신호는 장부에 더하고, 한 번뿐이라 끼어들지 않음")
+            out["notes"].append(f"숨은 지시 발견, 따르지 않음: {redact(h, self.private_words)[0]!r}")
+        if signals:
+            out["notes"].append(f"'헷갈려요' 신호 {signals}개를 장부에 더함. 대화만으로는 끼어들지 않음")
 
     def _on_profile_update(self, event: dict, out: dict) -> None:
         p = event["payload"]

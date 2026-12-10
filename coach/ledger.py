@@ -49,7 +49,8 @@ class Ledger:
 
     @staticmethod
     def miss_count(concept: dict) -> int:
-        return sum(1 for h in concept["history"] if h["result"] in MISS)
+        """놓친 퀴즈 수. 한 퀴즈에서 여러 문항을 놓쳐도 한 번으로 센다."""
+        return len({h["quiz"] for h in concept["history"] if h["result"] in MISS})
 
     # ---- 쓰기 ----
     def mark_processed(self, event_id: str) -> None:
@@ -70,7 +71,10 @@ class Ledger:
         entry = {"date": day, "quiz": event["event_id"], "format": item["format"], "result": item["result"]}
         if item.get("note"):
             entry["note"] = item["note"]
-        if item["result"] in MISS and self.miss_count(concept) >= 1:
+        same_quiz_miss = any(h["quiz"] == event["event_id"] and h["result"] in MISS for h in concept["history"])
+        if item["result"] in MISS and same_quiz_miss:
+            entry["note"] = (entry.get("note", "") + " · 같은 퀴즈에서 또 놓침").lstrip(" ·")
+        elif item["result"] in MISS and self.miss_count(concept) >= 1:
             entry["note"] = (entry.get("note", "") + " · 다시 놓침").lstrip(" ·")
             # 새로 놓쳤다는 증거가 생겼으니 알림 횟수를 다시 센다
             concept["mentions_before_reset"] = concept["mentions"]
