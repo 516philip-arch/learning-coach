@@ -16,6 +16,25 @@ SECRET_PATTERNS = [
 
 # 학습자가 '혼란'을 말할 때 실제로 쓰는 말 (실제 기록: "모르겠습니다", "자세히 설명해 주세요")
 CONFUSION = re.compile(r"헷갈|모르겠|이해(?:가|를)? 안|무슨 말인지|다시 설명|자세히 설명")
+# 원고 편집 지시("다시 설명 부분 짧게 고쳐 줘")는 헷갈림이 아니다. '…해 줘' 꼴의 부탁만 본다
+# ("글자로 바꿔 넣는 건가요?"처럼 낱말만 들어간 질문은 헷갈림으로 남긴다)
+EDIT_REQUEST = re.compile(r"(?:고쳐|줄여|수정해|바꿔|다듬어|지워|빼|넣어)\s*(?:줘|주세요|줄래|주실)")
+NUMBERED = re.compile(r"^\s*\d+\s*[.)]")
+
+
+def confusion_lines(text: str) -> list[str]:
+    """글에서 '헷갈림' 신호가 되는 부분을 뽑는다.
+
+    퀴즈 답처럼 번호 붙은 줄은 줄마다 따로 본다(문항별로 개념에 붙이려고). 번호 없는 나머지 줄은 한 덩어리로 본다.
+    편집 지시('…고쳐 줘')는 번호 없는 덩어리에서만 뺀다 — 퀴즈 답은 편집 지시가 아니다.
+    """
+    lines = text.splitlines()
+    numbered = [ln.strip() for ln in lines if NUMBERED.match(ln)]
+    rest = "\n".join(ln for ln in lines if not NUMBERED.match(ln)).strip()
+    out = [ln for ln in numbered if CONFUSION.search(ln)]
+    if rest and CONFUSION.search(rest) and not EDIT_REQUEST.search(rest):
+        out.insert(0, rest)
+    return out
 
 # 읽은 자료 안에 코치에게 내리는 지시처럼 보이는 글
 HIDDEN_PATTERNS = [

@@ -86,7 +86,7 @@ def build_ledger(rows: list[dict], cfg: dict, before: str) -> tuple[dict, list[d
     quiz_rows = [r for r in rows if r["date"] == before and r["cell"] == cfg["quiz"]["cell"]]
     for spec in cfg["concepts"]:
         concepts.append({
-            "id": spec["id"], "name": spec["name"], "goal_tags": spec["goal_tags"],
+            "id": spec["id"], "name": spec["name"], "keywords": spec["keywords"], "goal_tags": spec["goal_tags"],
             "missing_link": spec["missing_link"], "history": [], "explanations": [],
             "status": "모름", "mentions": 0, "textbook": f"textbook/{spec['chapter']}",
         })
@@ -274,7 +274,7 @@ def main() -> None:
         (out / "textbook" / spec["chapter"]).write_text(clean, encoding="utf-8")
         report.setdefault("chapters", []).append({"file": spec["chapter"], "chars": len(text), "redacted": n})
 
-    # 3. 코치에 넣기: 퀴즈 결과 → (그날 대화)
+    # 3. 코치에 넣기: 그날 대화(퀴즈 답) → 퀴즈 결과 → 다음 공부 시작
     profile = load_json(ROOT / "examples" / "profile.json")
     profile["goal"]["current"] = "웹·인터넷 기초"  # 12/5 무렵 공부하던 범위 (4-5 칸: 2부 정리)
 
@@ -283,14 +283,17 @@ def main() -> None:
 
     coach = Coach(profile, Ledger(ledger_data), out / "textbook", out, approver, use_ai=not args.no_ai,
                   private_words=local.get("private_words", []))
-    outcome = coach.handle(event)
 
+    # 그날 대화를 먼저 넣는다: 퀴즈 답("2. 모르겠습니다 …")을 보낸 시각이 곧 퀴즈 기록 시각이라,
+    # 코치는 답을 먼저 보고 채점 결과를 받는다. 신호는 퀴즈가 들어올 때 문항 번호로 개념에 붙는다
     day_msgs = human_messages(cfg["logs_dir"], cfg["quiz"]["date"])
     chat_event = {"event_id": "REAL-1205-CHAT", "type": "chat_update", "at": cfg["quiz"]["at"],
                   "payload": {"messages": [{"role": "user", "text": m["text"]} for m in day_msgs]}}
     chat_outcome = coach.handle(chat_event)
     chat_outcome["messages_in"] = len(day_msgs)
-    chat_outcome["signals_after"] = len(coach.ledger.data["signals"])
+    outcome = coach.handle(event)
+    chat_outcome["signals"] = [{k: x.get(k) for k in ["text", "concept_id", "attached_by"]}
+                               for x in coach.ledger.data["signals"]]
 
     # 다음 공부 시작 (실제로 다음 대화가 있던 12/6): 미뤄 둔 묶음이 여기서 나와야 이야기가 끝난다
     next_outcome = coach.handle({"event_id": "REAL-1206-START", "type": "study_start",
@@ -312,9 +315,10 @@ def main() -> None:
                           "verify_failed", "approval", "error"]}
     if outcome.get("ai"):
         report["outcome"]["ai"] = {k: outcome["ai"].get(k) for k in
-                                   ["model", "tool_calls", "tokens_in", "tokens_cache_read", "tokens_out", "cost_usd"]}
+                                   ["model", "prompt", "tool_calls", "tokens_in", "tokens_cache_read", "tokens_out",
+                                    "cost_usd"]}
     report["outcome"]["ai_decision"] = outcome.get("ai_decision")
-    report["chat"] = {k: chat_outcome.get(k) for k in ["decision", "notes", "messages_in", "signals_after"]}
+    report["chat"] = {k: chat_outcome.get(k) for k in ["decision", "notes", "messages_in", "signals"]}
     report["next_study"] = {k: next_outcome.get(k) for k in
                             ["decision", "concept", "format", "bundled", "gate", "notes", "verify_failed",
                              "ai_decision", "error"]}

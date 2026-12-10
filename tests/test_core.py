@@ -162,6 +162,121 @@ def test_private_words_everywhere():
         assert "가나회사" not in json.dumps(coach.ledger.data, ensure_ascii=False) and "가나회사" not in log
 
 
+def _quiz(eid: str, at: str, items: list[dict]) -> dict:
+    return {"event_id": eid, "type": "quiz_result", "at": at, "payload": {"chapter": "시험 장", "items": items}}
+
+
+def _chat(eid: str, at: str, *texts: str) -> dict:
+    return {"event_id": eid, "type": "chat_update", "at": at,
+            "payload": {"messages": [{"role": "user", "text": t} for t in texts]}}
+
+
+def test_signal_attaches_to_quiz_item_either_order():
+    """퀴즈 답 "2. 모르겠습니다 …" → 그날 퀴즈 2번 문항의 개념에 붙는다. 대화·퀴즈 어느 쪽이 먼저 와도."""
+    answers = "1. 2\n2. 모르겠습니다. 어떻게 끼워 넣는지 자세히 설명해 주세요.\n6. 1\n7. 잘 모르겠습니다."
+    items = [{"no": 2, "concept_id": "C05", "format": "객관식", "result": "모름"},
+             {"no": 6, "concept_id": "C12", "format": "객관식", "result": "틀림"},
+             {"no": 7, "concept_id": "C04", "format": "서술", "result": "반"}]
+    for chat_first in (True, False):
+        with tempfile.TemporaryDirectory() as d:
+            coach = _coach(Path(d))
+            evs = [_chat("CH", "2026-11-20T10:00:00+09:00", answers),
+                   _quiz("QZ", "2026-11-20T10:00:00+09:00", items)]
+            for ev in (evs if chat_first else evs[::-1]):
+                coach.handle(ev)
+            got = {s["text"][:2]: s["concept_id"] for s in coach.ledger.data["signals"]}
+            assert got == {"2.": "C05", "7.": "C04"}, (chat_first, got)
+
+
+def test_edit_request_is_not_confusion():
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        coach.handle(_chat("CH", "2026-11-20T10:00:00+09:00", "DNS 다시 설명 부분 짧게 고쳐 줘"))
+        assert coach.ledger.data["signals"] == []
+
+
+def test_example_chat_signal_goes_to_c05():
+    """예제 장면 8: '재귀 확인자가 … 헷갈려요' → 열쇠말로 C05에 붙는다 (기대 결과에 적힌 대로)."""
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        coach.handle(_event("E06_chat_update.json"))
+        assert [s["concept_id"] for s in coach.ledger.data["signals"]] == ["C05"]
+
+
+def test_unknown_essay_asks_with_few_choices():
+    """서술 답이 '모름'이면 서술을 또 내지 않고 보기 2~3개로 묻는다. 객관식 '모름'은 원래 규칙대로."""
+    from coach.pipeline import question_format
+    from coach.verify import SHORT_CHOICE, check
+
+    assert question_format({"format": "서술", "result": "모름"}, 2) == SHORT_CHOICE
+    assert question_format({"format": "객관식", "result": "모름"}, 2) == "서술"
+    assert question_format({"format": "서술", "result": "반"}, 1) == "객관식"
+    ledger = Ledger(load_json(EX / "ledger.json"))
+    cands = [{"concept_id": "C05", "format": SHORT_CHOICE}]
+    base = dict(action="act", concept_id="C05", reason="r", style="새 방식", question="q", answer="가",
+                quote="가짜 대답은 HTTPS 첫인사에서 들통난다.")
+    assert check(Decision(**base, choices=["가", "나", "다"]), ledger, cands, EX / "textbook") == []
+    assert check(Decision(**base, choices=["가", "나", "다", "라"]), ledger, cands, EX / "textbook")
+
+
+def test_ai_sees_result_weight_and_signal():
+    from coach.judge import SYSTEM_PROMPT, describe_candidates
+
+    assert "모름(답을 떠올리지도 못함) > 틀림" in SYSTEM_PROMPT
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        coach.handle(_chat("CH", "2026-11-20T10:00:00+09:00", "2. 모르겠습니다. 자세히 설명해 주세요."))
+        coach.handle(_quiz("QZ", "2026-11-20T10:00:00+09:00",
+                           [{"no": 2, "concept_id": "C05", "format": "객관식", "result": "모름"}]))
+        text = describe_candidates(coach.ledger, [{"concept_id": "C05", "format": "서술", "note": "n",
+                                                   "goal_match": True, "result": "모름"}])
+        assert "이번 결과: 모름" in text and "헷갈림 신호: 1개" in text, text
+
+
+def test_afternoon_answers_do_not_attach_to_morning_quiz():
+    """코드 검토: 아침 퀴즈가 이미 있어도, 오후에 보낸 답은 오후 퀴즈 문항에 붙는다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        coach.handle(_quiz("AM", "2026-11-20T10:00:00+09:00",
+                           [{"no": 2, "concept_id": "C12", "format": "객관식", "result": "틀림"}]))
+        coach.handle(_chat("CH", "2026-11-20T15:00:00+09:00", "1. 3\n2. 모르겠습니다."))
+        assert coach.ledger.data["signals"][0]["concept_id"] is None  # 아침 퀴즈 C12에 붙지 않음
+        coach.handle(_quiz("PM", "2026-11-20T15:00:00+09:00",
+                           [{"no": 2, "concept_id": "C05", "format": "객관식", "result": "모름"}]))
+        assert coach.ledger.data["signals"][0]["concept_id"] == "C05"
+
+
+def test_confusion_lines_mixed_and_edit_words():
+    from coach.redact import confusion_lines
+
+    # 번호 없는 줄도 함께 본다
+    assert confusion_lines("DNS가 아직 헷갈려요.\n1. 2\n2. 3") == ["DNS가 아직 헷갈려요."]
+    # 퀴즈 답 속 '바꿔 넣는'은 편집 지시가 아니다
+    assert confusion_lines("7. 잘 모르겠습니다. 글자로 바꿔 넣는 건가요?") == ["7. 잘 모르겠습니다. 글자로 바꿔 넣는 건가요?"]
+    assert confusion_lines("왜 바꿔야 하는지 모르겠어요") == ["왜 바꿔야 하는지 모르겠어요"]
+    assert confusion_lines("DNS 다시 설명 부분 짧게 고쳐 주세요") == []
+
+
+def test_numbered_line_falls_back_to_keyword_when_quiz_has_no_match():
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        coach.handle(_chat("CH", "2026-11-20T10:00:00+09:00", "1. 재귀 확인자가 헷갈려요"))
+        coach.handle(_quiz("QZ", "2026-11-20T10:00:00+09:00",
+                           [{"no": 6, "concept_id": "C12", "format": "객관식", "result": "틀림"}]))
+        assert coach.ledger.data["signals"][0]["concept_id"] == "C05"
+
+
+def test_merged_items_use_short_choice_when_essay_unknown():
+    """코드 검토: 같은 개념 두 문항 중 서술 '모름'이 있으면 형식은 보기 2~3개."""
+    with tempfile.TemporaryDirectory() as d:
+        coach = _coach(Path(d))
+        o = coach.handle(_quiz("QZ", "2026-11-20T10:00:00+09:00",
+                               [{"no": 6, "concept_id": "C12", "format": "객관식", "result": "반"},
+                                {"no": 7, "concept_id": "C12", "format": "서술", "result": "모름"}]))
+        # 가짜 판단(보기 4개)이 C12를 고름 → 형식이 '보기 2~3개'였다면 검증이 그 이유로 걸린다
+        assert any("보기 2~3개" in x for x in o.get("verify_failed", [])), o.get("verify_failed")
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]

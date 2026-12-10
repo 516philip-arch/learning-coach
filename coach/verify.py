@@ -7,6 +7,7 @@ from .judge import Decision
 from .ledger import Ledger
 
 
+SHORT_CHOICE = "객관식(보기 2~3개)"  # 서술 답이 '모르겠다'였을 때의 형식
 MIN_QUOTE_CHARS = 15  # 단어 하나("HTTPS")만 옮겨 적고 근거라 하는 것을 막는다
 
 
@@ -65,6 +66,8 @@ def check(decision: Decision, ledger: Ledger, candidates: list[dict], textbook_d
         problems.append("문제가 비어 있음")
     if cand["format"] == "객관식" and len(decision.choices) < 3:
         problems.append(f"객관식인데 보기가 {len(decision.choices)}개")
+    if cand["format"] == SHORT_CHOICE and not 2 <= len(decision.choices) <= 3:
+        problems.append(f"보기 2~3개로 묻기로 했는데 보기가 {len(decision.choices)}개")
     if cand["format"] == "서술" and decision.choices:
         problems.append("서술 문제인데 보기가 있음")
     return problems

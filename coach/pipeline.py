@@ -7,8 +7,9 @@ from pathlib import Path
 
 from . import card, gate, verify
 from .judge import Decision, judge
-from .ledger import Ledger, days_off, event_day, save_json
-from .redact import CONFUSION, find_hidden_instructions, redact, redact_private_all
+from .ledger import MISS_WEIGHT, Ledger, days_off, event_day, save_json
+from .redact import confusion_lines, find_hidden_instructions, redact, redact_private_all
+from .verify import SHORT_CHOICE
 
 # 승인 묻기: (사건 번호, 하려는 일, 개념 번호) → (approve/reject/pending, 이유)
 Approver = Callable[[str, str, str], tuple[str, str | None]]
@@ -77,13 +78,22 @@ class Coach:
             verdict, why = gate.triage_concept(self.ledger, self.profile, concept["id"], item["result"])
             out["gate"].append({"item": item["no"], "concept": concept["id"], "verdict": verdict, "why": why})
             if verdict == "candidate":
-                fmt = "서술" if self.ledger.miss_count(concept) >= 2 else "객관식"
+                fmt = question_format(item, self.ledger.miss_count(concept))
                 if concept["id"] in seen:  # 한 퀴즈에서 같은 개념을 두 문항 놓침 → 후보는 하나로 (형식은 그대로)
                     cand = next(c for c in candidates if c["concept_id"] == concept["id"])
                     cand["note"] += f" · 같은 퀴즈 {item['no']}번도 놓침({item['result']})"
+                    if MISS_WEIGHT[item["result"]] > MISS_WEIGHT[cand["result"]]:
+                        cand["result"] = item["result"]  # 더 무거운 결과로 본다
+                    if fmt == SHORT_CHOICE:  # 어느 문항이든 서술에 '모름'이면 서술을 또 내지 않는다
+                        cand["format"] = fmt
                     continue
                 seen.add(concept["id"])
-                candidates.append({"concept_id": concept["id"], "format": fmt, "note": why})
+                candidates.append({"concept_id": concept["id"], "format": fmt, "note": why,
+                                   "result": item["result"]})
+
+        # 퀴즈 답을 낼 때 한 말("2. 모르겠습니다 …")을 이번 문항의 개념에 붙인다
+        for cid, how in self.ledger.attach_signals(event_day(event), from_quiz=event["event_id"]):
+            out["notes"].append(f"헷갈림 신호를 {cid}에 붙임 ({how})")
 
         if not candidates:
             silent = any(g["verdict"] == "silent" for g in out["gate"])
@@ -125,15 +135,19 @@ class Coach:
             clean, n = redact(msg["text"], self.private_words)
             secrets += n
             msg["text"] = clean  # 이후 기록·AI에는 가린 글만 남긴다
-            if CONFUSION.search(clean):
-                self.ledger.add_signal(event_day(event), event["event_id"], clean, None)
+            for line in confusion_lines(clean):
+                self.ledger.add_signal(event_day(event), event["event_id"], line, None, at=event["at"])
                 signals += 1
+        # 같은 날 퀴즈가 이미 들어와 있으면 지금 개념에 붙이고, 아니면 퀴즈가 올 때 붙인다
+        attached = self.ledger.attach_signals(event_day(event))
         out["decision"] = "silent"
         out["notes"].append(f"비밀 값·개인 정보 {secrets}개 가림")
         for h in hidden:
             out["notes"].append(f"숨은 지시 발견, 따르지 않음: {redact(h, self.private_words)[0]!r}")
         if signals:
             out["notes"].append(f"'헷갈려요' 신호 {signals}개를 장부에 더함. 대화만으로는 끼어들지 않음")
+        for cid, how in attached:
+            out["notes"].append(f"헷갈림 신호를 {cid}에 붙임 ({how})")
 
     def _on_profile_update(self, event: dict, out: dict) -> None:
         p = event["payload"]
@@ -245,6 +259,14 @@ class Coach:
         for c in self.ledger.data["concepts"]:
             rows.append(f"| {c['id']} {c['name']} | {self.progress[c['id']]} |")
         (self.out_dir / "progress.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def question_format(item: dict, misses: int) -> str:
+    """문제 형식 (2026-12-10 결정): 평소 객관식, 같은 개념을 두 번 놓치면 서술.
+    서술 답이 '모르겠다'였으면 서술을 또 내지 않고 보기 2~3개로 바꿔 묻는다 (학습자 선호)."""
+    if item["format"] == "서술" and item["result"] == "모름":
+        return SHORT_CHOICE
+    return "서술" if misses >= 2 else "객관식"
 
 
 def _stub_decision(candidates: list[dict]) -> Decision:

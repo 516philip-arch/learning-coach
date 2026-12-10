@@ -55,6 +55,7 @@
     {
       "id": "C04",
       "name": "XSS를 막는 법: 손님 글을 글자로만 읽히게 바꿔 넣기",
+      "keywords": ["XSS"],
       "goal_tags": ["웹·인터넷 기초"],
       "missing_link": "구별에서 멈추지 않고, 넣을 때 글자로 바꾼다는 점",
       "history": [
@@ -70,6 +71,7 @@
     {
       "id": "C05",
       "name": "DNS 가짜 대답(캐시 포이즈닝)과 그것이 들통나는 자리",
+      "keywords": ["재귀 확인자", "캐시 포이즈닝"],
       "goal_tags": ["웹·인터넷 기초", "AI 보안"],
       "missing_link": "도장(DNSSEC)은 대답마다 찍히고, 마지막 그물은 HTTPS 첫인사라는 점",
       "history": [
@@ -183,6 +185,7 @@
     {
       "id": "C12",
       "name": "HTTPS가 지키지 못하는 길의 양 끝",
+      "keywords": ["HTTPS가 못", "길의 양 끝"],
       "goal_tags": ["웹·인터넷 기초"],
       "missing_link": "HTTPS는 길 위만 지킨다: 내가 누른 가짜 주소와 서버가 만든 페이지는 못 지킨다",
       "history": [

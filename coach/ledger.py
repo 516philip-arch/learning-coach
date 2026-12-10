@@ -2,10 +2,13 @@
 
 import copy
 import json
+import re
 from datetime import date, datetime
 from pathlib import Path
 
 MISS = {"반", "틀림", "모름"}
+# 결과의 무게: 모름(답을 떠올리지 못함) > 틀림(잘못 알고 있음) > 반(일부만 앎) — 학습자 기록에서 '모름'이 가장 약한 상태
+MISS_WEIGHT = {"모름": 3, "틀림": 2, "반": 1}
 RESOLVED = {"스스로 답함", "끝"}
 
 
@@ -68,7 +71,8 @@ class Ledger:
                 "concept_name": item.get("concept_name"), "format": item["format"], "result": item["result"],
             })
             return None
-        entry = {"date": day, "quiz": event["event_id"], "format": item["format"], "result": item["result"]}
+        entry = {"date": day, "quiz": event["event_id"], "quiz_at": event["at"], "no": item.get("no"),
+                 "format": item["format"], "result": item["result"]}
         if item.get("note"):
             entry["note"] = item["note"]
         same_quiz_miss = any(h["quiz"] == event["event_id"] and h["result"] in MISS for h in concept["history"])
@@ -104,9 +108,54 @@ class Ledger:
             {"date": day, "action": action, "decision": decision, "reason": reason}
         )
 
-    def add_signal(self, day: str, event_id: str, text: str, concept_id: str | None) -> None:
-        self.data["signals"].append({"date": day, "event": event_id, "text": text, "concept_id": concept_id})
+    def add_signal(self, day: str, event_id: str, text: str, concept_id: str | None, at: str | None = None) -> None:
+        self.data["signals"].append({"date": day, "at": at, "event": event_id, "text": text, "concept_id": concept_id})
 
+    def signals_for(self, cid: str) -> list[dict]:
+        return [s for s in self.data["signals"] if s.get("concept_id") == cid]
+
+    def _keyword_concept(self, text: str) -> str | None:
+        hits = [c for c in self.data["concepts"] if any(k.lower() in text.lower() for k in c.get("keywords", []))]
+        return hits[0]["id"] if len(hits) == 1 else None
+
+    def _answered_quiz(self, day: str, signal_at: str | None) -> str | None:
+        """번호 붙은 답이 속한 퀴즈: 그날, 답을 보낸 시각과 같거나 뒤에 기록된 퀴즈 중 가장 이른 것.
+        (아침 퀴즈가 이미 있어도, 오후에 보낸 답을 아침 퀴즈 문항에 붙이지 않으려고)"""
+        quizzes = {h["quiz"]: h["quiz_at"] for c in self.data["concepts"] for h in c["history"]
+                   if h["date"] == day and h.get("quiz_at")}
+        if signal_at:
+            t = datetime.fromisoformat(signal_at)
+            quizzes = {q: qa for q, qa in quizzes.items() if datetime.fromisoformat(qa) >= t}
+        return min(quizzes, key=lambda q: datetime.fromisoformat(quizzes[q])) if quizzes else None
+
+    def attach_signals(self, day: str, from_quiz: str | None = None) -> list[tuple[str, str]]:
+        """그날 아직 개념이 안 붙은 '헷갈림' 신호를 개념에 붙인다. 붙인 (개념, 방법) 목록을 돌려준다.
+
+        1) 퀴즈 답처럼 "2. 모르겠습니다"로 시작하면 → 그 답이 속한 퀴즈의 2번 문항 개념
+        2) 번호가 없거나, 번호가 있는데 방금 들어온 퀴즈(from_quiz)에도 맞는 문항이 없으면
+           → 개념의 열쇠말(keywords)이 하나만 맞을 때 그 개념 (여럿이 맞으면 붙이지 않음)
+        번호 붙은 글은 퀴즈가 아직 안 왔을 수 있어 열쇠말로 서둘러 붙이지 않는다.
+        """
+        attached = []
+        for s in self.data["signals"]:
+            if s.get("concept_id") or s["date"] != day:
+                continue
+            cid, how = None, None
+            m = re.match(r"\s*(\d+)\s*[.)]", s["text"])
+            if m:
+                no, quiz = int(m.group(1)), self._answered_quiz(day, s.get("at"))
+                if quiz:
+                    hits = [c for c in self.data["concepts"]
+                            if any(h["quiz"] == quiz and h.get("no") == no for h in c["history"])]
+                    if len(hits) == 1:
+                        cid, how = hits[0]["id"], f"그날 퀴즈 {no}번 답"
+            if cid is None and (not m or from_quiz):
+                cid = self._keyword_concept(s["text"])
+                how = "열쇠말" if cid else None
+            if cid:
+                s["concept_id"], s["attached_by"] = cid, how
+                attached.append((cid, how))
+        return attached
 
 def days_off(last_study: str, today: str) -> int:
     """마지막 공부 다음 날부터 오늘 전날까지 쉰 날 수."""
