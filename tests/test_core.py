@@ -521,6 +521,19 @@ def test_ai_does_not_see_human_notes():
     assert ev["payload"]["items"][2]["concept_id"] == "C15"  # 내용은 그대로
 
 
+def test_card_shows_textbook_file_name_only():
+    """AI가 교재 이름 앞에 폴더를 붙여 와도(실제로 3번 중 1번) 카드에는 파일 이름만 나온다."""
+    from coach.card import render
+    from coach.judge import Decision
+
+    concept = {"name": "느린 해시", "textbook": "C15_slow_hash.md"}
+    event = {"event_id": "Q-1124", "at": "2026-11-24T21:00:00+09:00"}
+    for given in ["textbook/C15_slow_hash.md", "/C15_slow_hash.md", "C15_slow_hash.md", None]:
+        d = Decision(action="act", concept_id="C15", reason="r", style="s", explanation="e",
+                     quote="q", quote_file=given, question="?", answer="a")
+        assert "교재 `C15_slow_hash.md`" in render(d, concept, "서술", event), given
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]

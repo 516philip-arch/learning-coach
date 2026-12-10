@@ -1,5 +1,7 @@
 """복습 카드: 바로 쓸 수 있는 결과 한 장 (마크다운)."""
 
+from pathlib import PurePosixPath
+
 from .judge import Decision
 
 
@@ -14,7 +16,8 @@ def render(decision: Decision, concept: dict, fmt: str, event: dict) -> str:
         decision.explanation or "",
         "",
         f"> {decision.quote}",
-        f"> — 교재 `{(decision.quote_file or concept['textbook']).lstrip('/')}`",
+        # AI가 파일 이름 앞에 폴더(/, textbook/)를 붙여 올 때가 있어 이름만 보여 줌
+        f"> — 교재 `{PurePosixPath((decision.quote_file or concept['textbook']).replace(chr(92), '/')).name}`",
         "",
         f"## 문제 하나 ({fmt})",
         "",
