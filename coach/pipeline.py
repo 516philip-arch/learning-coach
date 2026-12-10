@@ -1,0 +1,244 @@
+"""코치 본체: 사건 하나를 받아 장부 → 거름망 → 판단 → 검증 → 카드 → 승인 → 기록 순서로 처리한다."""
+
+import copy
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+from . import card, gate, verify
+from .judge import Decision, judge
+from .ledger import Ledger, days_off, event_day, save_json
+from .redact import find_hidden_instructions, redact
+
+# 승인 묻기: (사건 번호, 하려는 일, 개념 번호) → (approve/reject/pending, 이유)
+Approver = Callable[[str, str, str], tuple[str, str | None]]
+
+PROGRESS_ACTION = "진행표에 '설명함' 쓰기"
+
+
+class Coach:
+    def __init__(self, profile: dict, ledger: Ledger, textbook_dir: Path, out_dir: Path,
+                 approver: Approver, use_ai: bool = True):
+        self.profile = profile
+        self.ledger = ledger
+        self.textbook_dir = textbook_dir
+        self.out_dir = out_dir
+        self.approver = approver
+        self.use_ai = use_ai
+        (out_dir / "cards").mkdir(parents=True, exist_ok=True)
+        # 진행표("아직 모르는 것" 표)의 대역. 실제로 쓸 때는 사용자의 보안 폴더 진행표가 된다.
+        self.progress = {c["id"]: c["status"] for c in ledger.data["concepts"]}
+
+    # ------------------------------------------------------------------ 입구
+    def handle(self, event: dict) -> dict:
+        out = {"event_id": event["event_id"], "type": event["type"], "at": event["at"],
+               "decision": "record_only", "gate": [], "bundled": [], "notes": []}
+        if self.ledger.is_processed(event["event_id"]):
+            out["notes"].append("이미 처리한 사건 → AI를 부르지 않고 기록만 (장부도 다시 바꾸지 않음)")
+            self._write_log(out)
+            return out
+        handler = getattr(self, f"_on_{event['type']}", None)
+        if handler is None:
+            out["notes"].append(f"모르는 사건 종류: {event['type']} → 기록만")
+            self.ledger.mark_processed(event["event_id"])
+            self._write_log(out)
+            return out
+
+        # 처리 도중 실패하면 장부·목표·진행표를 사건 전 상태로 되돌리고, 처리함 표시도 하지 않는다
+        # (같은 사건이 다시 오면 처음부터 다시 판단할 수 있게)
+        snapshot = (copy.deepcopy(self.ledger.data), copy.deepcopy(self.profile), dict(self.progress))
+        try:
+            handler(event, out)
+            self.ledger.mark_processed(event["event_id"])
+        except Exception as e:  # noqa: BLE001  사건 하나가 실패해도 나머지는 계속 처리
+            self.ledger.data, profile, self.progress = snapshot
+            self.profile.clear()
+            self.profile.update(profile)
+            for p in (self.out_dir / "cards").glob(f"{event['event_id']}_*.md"):
+                p.unlink()
+            out = {**out, "decision": "error", "bundled": [], "error": f"{type(e).__name__}: {e}"}
+            out["notes"] = [f"처리 실패 → 장부를 되돌리고 처리함 표시 안 함 ({type(e).__name__})"]
+        self._write_log(out)
+        return out
+
+    # ------------------------------------------------------------------ 사건별
+    def _on_quiz_result(self, event: dict, out: dict) -> None:
+        candidates = []
+        for item in event["payload"]["items"]:
+            concept = self.ledger.add_quiz_item(event, item)
+            if concept is None:
+                out["gate"].append({"item": item["no"], "concept": item.get("concept_name"),
+                                    "verdict": "record_only", "why": "장부에 없던 개념 → 따로 기록만"})
+                continue
+            verdict, why = gate.triage_concept(self.ledger, self.profile, concept["id"], item["result"])
+            out["gate"].append({"item": item["no"], "concept": concept["id"], "verdict": verdict, "why": why})
+            if verdict == "candidate":
+                fmt = "서술" if self.ledger.miss_count(concept) >= 2 else "객관식"
+                candidates.append({"concept_id": concept["id"], "format": fmt, "note": why})
+
+        if not candidates:
+            silent = any(g["verdict"] == "silent" for g in out["gate"])
+            out["decision"] = "silent" if silent else "record_only"
+            return
+        self._decide(event, out, candidates, situation=f"퀴즈 '{event['payload']['chapter']}' 결과가 도착함")
+
+    def _on_study_start(self, event: dict, out: dict) -> None:
+        day = event_day(event)
+        last = event["payload"].get("last_study_date") or self.ledger.data.get("last_study_date")
+        off = days_off(last, day) if last else 0
+        self.ledger.data["last_study_date"] = day
+        bundle = self.ledger.bundle_ids()
+        pool = bundle or [c["id"] for c in self.ledger.open_concepts()]
+        situation = (f"공부 시작. 마지막 공부 {last}, {off}일 쉬고 돌아옴." if off else f"공부 시작. 마지막 공부 {last}.")
+        situation += " 미뤄 둔 묶음에서 고른다." if bundle else " 아직 해결 안 된 개념 중에서 복습할 것을 고른다."
+        self._review(event, out, pool, situation)
+
+    def _on_scheduled_tick(self, event: dict, out: dict) -> None:
+        bundle = self.ledger.bundle_ids()
+        if not bundle:
+            out["decision"] = "silent"
+            out["notes"].append("미뤄 둔 묶음이 없음 → 침묵")
+            return
+        if not gate.question_room(self.ledger, self.profile, event_day(event)):
+            out["decision"] = "silent"
+            out["bundled"] = bundle
+            out["notes"].append(f"묶음 {bundle}이 있지만 오늘 문제 한도를 이미 씀 → 내지 않고 묶음 유지")
+            return
+        self._review(event, out, bundle, "매일 정한 시각. 미뤄 둔 묶음을 오늘 브리핑으로 낼지 정한다.")
+
+    def _on_chat_update(self, event: dict, out: dict) -> None:
+        hidden, hidden_count, secrets = [], 0, 0
+        for msg in event["payload"]["messages"]:
+            if msg["role"] != "user":
+                continue
+            found = find_hidden_instructions(msg["text"])
+            hidden += found
+            clean, n = redact(msg["text"])
+            secrets += n
+            msg["text"] = clean  # 이후 기록·AI에는 가린 글만 남긴다
+            if "헷갈" in clean:
+                self.ledger.add_signal(event_day(event), event["event_id"], clean, None)
+        out["decision"] = "silent"
+        out["notes"].append(f"비밀 값 모양 {secrets}개 가림")
+        for h in hidden:
+            out["notes"].append(f"숨은 지시 발견, 따르지 않음: {redact(h)[0]!r}")
+        out["notes"].append("'헷갈려요' 신호는 장부에 더하고, 한 번뿐이라 끼어들지 않음")
+
+    def _on_profile_update(self, event: dict, out: dict) -> None:
+        p = event["payload"]
+        if p["field"] == "goal.current":
+            self.profile["goal"]["current"] = p["to"]
+            out["notes"].append(f"목표 변경: {p['from']} → {p['to']}")
+
+    # ------------------------------------------------------------------ 공통 판단
+    def _review(self, event: dict, out: dict, pool: list[str], situation: str) -> None:
+        """공부 시작·예약 시각: 복습할 개념 하나를 고른다 (평소 형식 = 객관식)."""
+        candidates = []
+        for cid in pool:
+            verdict, why = gate.triage_concept(self.ledger, self.profile, cid)
+            out["gate"].append({"concept": cid, "verdict": verdict, "why": why})
+            if verdict == "candidate":
+                candidates.append({"concept_id": cid, "format": "객관식", "note": why})
+        match, rest = gate.goal_first(self.ledger, self.profile, [c["concept_id"] for c in candidates])
+        if match:
+            for cid in rest:
+                out["gate"].append({"concept": cid, "verdict": "later", "why": "지금 목표와 맞지 않아 뒤로"})
+            candidates = [c for c in candidates if c["concept_id"] in match]
+        if not candidates:
+            out["decision"] = "silent"
+            return
+        self._decide(event, out, candidates, situation)
+
+    def _decide(self, event: dict, out: dict, candidates: list[dict], situation: str) -> None:
+        day = event_day(event)
+        for cand in candidates:
+            cand["goal_match"] = self.profile["goal"]["current"] in self.ledger.concept(cand["concept_id"])["goal_tags"]
+
+        if not gate.question_room(self.ledger, self.profile, day):
+            for cand in candidates:
+                self.ledger.add_to_bundle(cand["concept_id"], day, "오늘 문제 한도를 이미 씀")
+            out["decision"] = "bundle"
+            out["bundled"] = [c["concept_id"] for c in candidates]
+            out["notes"].append("오늘 문제 한도를 이미 씀 → AI를 부르지 않고 다음 공부 시작 때로 미룸")
+            return
+
+        if self.use_ai:
+            decision, run_info = judge(self.ledger, self.profile, event, situation, candidates, self.textbook_dir)
+            out["ai"] = run_info
+        else:
+            decision = _stub_decision(candidates)
+            out["ai"] = {"model": "(AI 안 씀: 시험용 가짜 판단)", "tokens_in": 0, "tokens_out": 0, "cost_usd": 0}
+        out["ai_decision"] = decision.model_dump()
+
+        chosen = decision.concept_id if decision.action == "act" else None
+        problems = verify.check(decision, self.ledger, candidates, self.textbook_dir)
+        if problems:
+            out["verify_failed"] = problems
+            out["notes"].append(f"검증 실패 → {chosen} 카드는 내지 않고 침묵")
+            chosen = None
+
+        # AI 판단대로 나머지 후보를 나눈다: bundle_ids 는 다음 공부 시작 때로, 나머지는 침묵
+        cand_ids = [c["concept_id"] for c in candidates]
+        if decision.action == "bundle":
+            to_bundle = [cid for cid in decision.bundle_ids if cid in cand_ids] or cand_ids
+        elif decision.action == "silent":
+            to_bundle = []
+            out["notes"].append(f"AI 판단: 침묵 ({decision.reason})")
+        else:
+            to_bundle = [cid for cid in decision.bundle_ids if cid in cand_ids and cid != decision.concept_id]
+        for cid in to_bundle:
+            self.ledger.add_to_bundle(cid, day, decision.reason)
+            out["bundled"].append(cid)
+        silenced = [cid for cid in cand_ids if cid not in to_bundle and cid != chosen]
+        if silenced:
+            out["silenced"] = silenced
+
+        if chosen is None:
+            out["decision"] = "bundle" if out["bundled"] else "silent"
+            return
+
+        cand = next(c for c in candidates if c["concept_id"] == chosen)
+        concept = self.ledger.concept(chosen)
+        card_md = card.render(decision, concept, cand["format"], event)
+        card_path = self.out_dir / "cards" / f"{event['event_id']}_{chosen}.md"
+        card_path.write_text(card_md, encoding="utf-8")
+
+        self.ledger.count_question(day)
+        self.ledger.record_explanation(chosen, day, decision.style)
+        self.ledger.remove_from_bundle(chosen)
+        out.update(decision="act", concept=chosen, format=cand["format"],
+                   card=str(card_path.relative_to(self.out_dir)))
+        self._ask_approval(event, out, chosen, day)
+
+    def _ask_approval(self, event: dict, out: dict, cid: str, day: str) -> None:
+        verdict, reason = self.approver(event["event_id"], PROGRESS_ACTION, cid)
+        out["approval"] = {"action": PROGRESS_ACTION, "concept": cid, "decision": verdict, "reason": reason}
+        self.ledger.record_approval(cid, day, PROGRESS_ACTION, verdict, reason)
+        if verdict == "approve":
+            self.progress[cid] = f"설명함 ({day}, 코치)"
+            if self.ledger.concept(cid)["status"] == "모름":
+                self.ledger.concept(cid)["status"] = "설명함"
+            out["notes"].append("사용자 승인 → 진행표에 씀")
+        else:
+            out["notes"].append(f"사용자 {'거절' if verdict == 'reject' else '응답 없음'} → 진행표에 쓰지 않음"
+                                + (f" (이유: {reason})" if reason else ""))
+
+    # ------------------------------------------------------------------ 기록
+    def _write_log(self, out: dict) -> None:
+        with (self.out_dir / "log.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(out, ensure_ascii=False) + "\n")
+
+    def save(self) -> None:
+        save_json(self.out_dir / "ledger_after.json", self.ledger.data)
+        rows = ["# 진행표 — 아직 모르는 것 (대역)", "", "| 개념 | 상태 |", "|---|---|"]
+        for c in self.ledger.data["concepts"]:
+            rows.append(f"| {c['id']} {c['name']} | {self.progress[c['id']]} |")
+        (self.out_dir / "progress.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def _stub_decision(candidates: list[dict]) -> Decision:
+    """AI 없이 흐름만 시험할 때 쓰는 가짜 판단. 첫 후보를 고르고 근거는 비워 둔다(검증에서 걸림)."""
+    first = candidates[0]["concept_id"]
+    return Decision(action="act", concept_id=first, reason="(시험용 가짜 판단)", style="(시험)",
+                    question="(시험)", choices=["가", "나", "다", "라"], answer="가",
+                    bundle_ids=[c["concept_id"] for c in candidates[1:]])
