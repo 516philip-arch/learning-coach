@@ -50,6 +50,53 @@ def test_cost_cache():
                                           "input_token_details": {"cache_read": 9_000}})
     assert abs(plain - 0.04) < 1e-9 and cached < plain / 5, (plain, cached)
     assert cost_usd("claude-unknown", {"input_tokens": 1, "output_tokens": 1}) is None
+    # Opus 5.5 캐시 읽기는 100만 토큰당 $0.20 (입력의 0.05배)
+    assert abs(cached - (1_000 * 4.00 + 9_000 * 0.20) / 1e6) < 1e-12, cached
+
+
+def test_cost_report_fixes_old_price_and_names_reasons():
+    """예전 기록(캐시 읽기 0.1배로 셈)은 지금 가격으로 고쳐 세고, AI를 안 부른 이유를 사건 기록에서 읽는다."""
+    from coach.env import cache_write_tokens
+    from tools.cost_report import cost, gate_reason
+
+    old = {"model": "claude-opus-5-5", "tokens_in": 10_000, "tokens_cache_read": 9_000, "tokens_out": 100,
+           "cost_usd": (1_000 * 4.00 + 9_000 * 0.40 + 100 * 20.00) / 1e6}
+    right = (1_000 * 4.00 + 9_000 * 0.20 + 100 * 20.00) / 1e6
+    assert abs(cost(old) - right) < 1e-12
+    assert cost({**old, "cost_usd": right, "price_version": 2}) == right
+    assert cost({**old, "model": "claude-unknown"}) is None
+    no_cache_field = {k: v for k, v in old.items() if k != "tokens_cache_read"}
+    assert cost(no_cache_field) is None  # 캐시를 따로 세기 전의 기록은 고쳐 셀 수 없음
+    assert cache_write_tokens({"input_token_details": {"cache_creation": 500}}) == 500
+
+    base = {"decision": "record_only", "type": "quiz_result", "gate": [], "notes": []}
+    assert "두 번" in gate_reason({**base, "notes": ["이미 처리한 사건 → AI를 부르지 않고 기록만"]})
+    assert "한도" in gate_reason({**base, "type": "scheduled_tick", "notes": ["… 오늘 문제 한도를 이미 씀 → …"]})
+    assert "스스로 답함" in gate_reason({**base, "decision": "silent", "gate": [
+        {"verdict": "silent", "why": "'스스로 답함' 상태이고 이번에도 맞힘"}]})
+
+
+def test_cost_report_leaves_out_failed_events():
+    """처리에 실패한 사건은 '거름망이 AI 없이 끝냄'으로 세지 않고, 사건은 순서가 아니라 번호로 맞춘다."""
+    from tools import cost_report
+
+    ai = {"model": "claude-opus-5-5", "tokens_in": 1_000, "tokens_cache_read": 0, "tokens_out": 0,
+          "cost_usd": 0.004, "price_version": 2}
+    ev = lambda i, d, a=None: {"event_id": i, "type": "quiz_result", "at": "2026-11-16T10:00:00+09:00",  # noqa: E731
+                               "decision": d, "gate": [], "notes": [], **({"ai": a} if a else {})}
+    with tempfile.TemporaryDirectory() as d:
+        runs = []
+        for name, rows in {"r1": [ev("A", "act", ai), ev("B", "record_only"), ev("C", "error")],
+                           "r2": [ev("B", "record_only"), ev("A", "act", ai), ev("C", "record_only")]}.items():
+            (Path(d) / name).mkdir()
+            (Path(d) / name / "log.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+            runs.append(Path(d) / name)
+        text = cost_report.build(runs, [])
+    assert "처리 실패 1개" in text
+    assert "AI 없이 끝난 사건 1.5개" in text  # r1: B 하나(C는 실패라 뺌), r2: B·C 둘 → 평균 1.5
+    a_row = next(line for line in text.splitlines() if line.startswith("| A |"))
+    assert "| 부름 |" in a_row  # 순서가 달라도 A끼리 맞춤
 
 
 def _coach(out_dir: Path, judge_fn=None) -> Coach:

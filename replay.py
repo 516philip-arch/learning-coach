@@ -15,7 +15,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from coach.env import PRICES, ROOT, load_env, model_name
+from coach.env import KRW_PER_USD, PRICES, ROOT, load_env, model_name
 from coach.ledger import Ledger, load_json
 from coach.approvals import QueueApprover, requests
 from coach.pipeline import Coach
@@ -88,7 +88,7 @@ def write_summary(out_dir: Path, outcomes: list[dict], rows: list[dict], use_ai:
         cost_text = f"모름 (가격표에 없는 모델: {model_name()})"
     else:
         cost = sum(costs)
-        cost_text = f"약 ${cost:.4f} (약 {cost * 1450:,.0f}원, 캐시 할인 반영)"
+        cost_text = f"약 ${cost:.4f} (약 {cost * KRW_PER_USD:,.0f}원, 캐시 할인 반영)"
     errors = [o for o in outcomes if o["decision"] == "error"]
     done = [r for r in rows if r["ok"] is not None]
     lines = [

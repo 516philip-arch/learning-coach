@@ -13,7 +13,7 @@ Claude Code와 대화하며 보안을 공부하는 비개발자 한 사람을 �
 - [x] 시연 다시 틀기 + 자동 채점 (`replay.py`)
 - [x] 승인 화면 (`approve_server.py`, 코치 승인함) · LangSmith 기록 확인
 - [x] 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9, 최근 실행 15/15)
-- [ ] 비용 리포트
+- [x] 비용 리포트 (`docs/cost_report.md`, 예제 13사건 한 번 약 $0.26 · 거름망이 사건 13개 중 7개를 AI 없이 처리)
 
 ## 돌려 보기
 
@@ -21,11 +21,12 @@ Claude Code와 대화하며 보안을 공부하는 비개발자 한 사람을 �
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 copy .env.example .env        # .env 를 열어 ANTHROPIC_API_KEY 를 넣는다
-.venv\Scripts\python replay.py           # 예제 사건 8개를 순서대로 틀기 (AI 판단 3번, 약 $0.18)
+.venv\Scripts\python replay.py           # 예제 사건 13개를 순서대로 틀기 (AI 판단 6번, 약 $0.26)
 .venv\Scripts\python replay.py --no-ai   # AI 없이 거름망 흐름만 (비용 없음)
 .venv\Scripts\python replay.py --approve web   # 승인을 '코치 승인함' 화면에서 직접 고르기
 .venv\Scripts\python approve_server.py  # 코치 승인함 열기 (또는 open_approvals.cmd 를 두 번 누르기)
 .venv\Scripts\python tests\test_core.py  # 핵심 규칙 시험 (비용 없음)
+.venv\Scripts\python tools\cost_report.py # 돌린 기록으로 비용 리포트 만들기 (비용 없음)
 ```
 
 결과는 `runs/<시각>/` 에 남습니다: `summary.md`(사건별 결정·채점·비용), `cards/`(복습 카드), `log.jsonl`(사건마다 거름망 판단·AI 도구 호출·결정·이유), `ledger_after.json`, `progress.md`.

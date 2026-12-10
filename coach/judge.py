@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
-from .env import cost_usd, model_name
+from .env import cache_write_tokens, cost_usd, model_name
 from .ledger import MISS_WEIGHT, Ledger
 
 SYSTEM_PROMPT = """너는 보안을 공부하는 비개발자 한 사람의 학습 코치다.
@@ -148,7 +148,7 @@ def judge(ledger: Ledger, profile: dict, event: dict, situation: str, candidates
             "recursion_limit": 40,
         },
     )
-    tool_calls, t_in, t_out, t_cache_read, cost = [], 0, 0, 0, 0.0
+    tool_calls, t_in, t_out, t_cache_read, t_cache_write, calls, cost = [], 0, 0, 0, 0, 0, 0.0
     for m in result["messages"]:
         if isinstance(m, AIMessage):
             for tc in m.tool_calls:
@@ -157,6 +157,8 @@ def judge(ledger: Ledger, profile: dict, event: dict, situation: str, candidates
             t_in += u.get("input_tokens", 0)
             t_out += u.get("output_tokens", 0)
             t_cache_read += (u.get("input_token_details") or {}).get("cache_read") or 0
+            t_cache_write += cache_write_tokens(u)
+            calls += 1
             c = cost_usd(model_name(), u)
             cost = None if (cost is None or c is None) else cost + c
     run_info = {
@@ -165,7 +167,10 @@ def judge(ledger: Ledger, profile: dict, event: dict, situation: str, candidates
         "tool_calls": tool_calls,
         "tokens_in": t_in,
         "tokens_cache_read": t_cache_read,
+        "tokens_cache_write": t_cache_write,
         "tokens_out": t_out,
+        "model_calls": calls,  # 판단 한 번 안에서 모델을 부른 횟수 (도구를 읽을 때마다 한 번 더)
+        "price_version": 2,  # 2 = 캐시 읽기를 모델별 가격으로 계산 (1 = 입력의 0.1배로 계산하던 때)
         "cost_usd": None if cost is None else round(cost, 5),
     }
     decision = result.get("structured_response")
