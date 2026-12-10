@@ -17,6 +17,8 @@ Claude Code와 대화하며 보안을 공부하는 비개발자 한 사람을 �
 
 ## 돌려 보기
 
+Python 3.11 이상이 필요합니다 (만든 환경: Windows 11, Python 3.12).
+
 ```
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
@@ -28,6 +30,8 @@ copy .env.example .env        # .env 를 열어 ANTHROPIC_API_KEY 를 넣는다
 .venv\Scripts\python tests\test_core.py  # 핵심 규칙 시험 (비용 없음)
 .venv\Scripts\python tools\cost_report.py # 돌린 기록으로 비용 리포트 만들기 (비용 없음)
 ```
+
+`--no-ai` 에서는 AI가 정해야 하는 사건이 채점표에 '틀림'으로 나옵니다(7/15 맞음). 거름망만 돌린 것이라 정상입니다. AI를 넣어 돌리면 15/15가 나옵니다.
 
 결과는 `runs/<시각>/` 에 남습니다: `summary.md`(사건별 결정·채점·비용), `cards/`(복습 카드), `log.jsonl`(사건마다 거름망 판단·AI 도구 호출·결정·이유), `ledger_after.json`, `progress.md`.
 
