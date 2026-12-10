@@ -15,3 +15,6 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+
+# 실행 기록 뽑다가 멈추면 남는 임시 폴더
+records.new/

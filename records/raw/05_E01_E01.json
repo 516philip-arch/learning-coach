@@ -1,0 +1,178 @@
+{
+  "event_id": "E01",
+  "type": "study_start",
+  "at": "2026-11-16T13:10:00+09:00",
+  "decision": "act",
+  "gate": [
+    {
+      "concept": "C04",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C05",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C06",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C08",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C09",
+      "verdict": "silent",
+      "why": "이미 3번 설명함(한도 3) → 같은 말을 더 하지 않음"
+    },
+    {
+      "concept": "C10",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C11",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C12",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C13",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C14",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C15",
+      "verdict": "candidate",
+      "why": "아직 '설명함' 상태"
+    },
+    {
+      "concept": "C04",
+      "verdict": "later",
+      "why": "지금 목표와 맞지 않아 뒤로"
+    },
+    {
+      "concept": "C06",
+      "verdict": "later",
+      "why": "지금 목표와 맞지 않아 뒤로"
+    },
+    {
+      "concept": "C08",
+      "verdict": "later",
+      "why": "지금 목표와 맞지 않아 뒤로"
+    },
+    {
+      "concept": "C12",
+      "verdict": "later",
+      "why": "지금 목표와 맞지 않아 뒤로"
+    },
+    {
+      "concept": "C13",
+      "verdict": "later",
+      "why": "지금 목표와 맞지 않아 뒤로"
+    },
+    {
+      "concept": "C14",
+      "verdict": "later",
+      "why": "지금 목표와 맞지 않아 뒤로"
+    },
+    {
+      "concept": "C15",
+      "verdict": "later",
+      "why": "지금 목표와 맞지 않아 뒤로"
+    }
+  ],
+  "bundled": [
+    "C05",
+    "C10"
+  ],
+  "notes": [
+    "사용자 승인 → 진행표에 씀: 설명함 (2026-11-16, 코치)"
+  ],
+  "ai": {
+    "model": "claude-opus-5-5",
+    "prompt": "사건: study_start (E01, 2026-11-16T13:10:00+09:00)\n상황: 공부 시작. 마지막 공부 2026-11-11, 4일 쉬고 돌아옴. 아직 해결 안 된 개념 중에서 복습할 것을 고른다.\n학습자 목표: AI 보안\n학습자 문제 형식 선호 (형식은 이미 이대로 정해 후보 목록에 적었음): {\"default\": \"객관식 1문제 (빠진 고리를 묻는 보기)\", \"after_second_miss\": \"서술 1문제\", \"if_answer_is_unknown\": \"보기 2~3개로 바꿔 다시 묻기\", \"_why\": \"객관식이 더 재미있다. 서술은 피곤하지만 모르는 부분을 잘 짚는다.\"}\n오늘 낼 수 있는 문제: 1개\n\n판단 후보 (거름망 통과):\n- C05 DNS 가짜 대답(캐시 포이즈닝)과 그것이 들통나는 자리 | 마지막으로 놓친 결과: 반 | 놓친 퀴즈 수: 1 | 헷갈림 신호: 없음 | 목표 일치: 예 | 문제 형식: 객관식 | 교재: /C05_dns_poisoning.md | 거름망 메모: 아직 '설명함' 상태\n- C10 손님이 누구인지는 AI가 아니라 서버가 정한다 | 마지막으로 놓친 결과: 반 | 놓친 퀴즈 수: 1 | 헷갈림 신호: 없음 | 목표 일치: 예 | 문제 형식: 객관식 | 교재: /C10_who_checks.md | 거름망 메모: 아직 '설명함' 상태\n- C11 RAG는 AI를 다시 가르치지 않는다 | 마지막으로 놓친 결과: 틀림 | 놓친 퀴즈 수: 1 | 헷갈림 신호: 없음 | 목표 일치: 예 | 문제 형식: 객관식 | 교재: /C11_rag.md | 거름망 메모: 아직 '설명함' 상태\n\n도구로 읽고 판단해 주세요.",
+    "tool_calls": [
+      {
+        "tool": "read_concept",
+        "args": {
+          "concept_id": "C11"
+        }
+      },
+      {
+        "tool": "read_concept",
+        "args": {
+          "concept_id": "C05"
+        }
+      },
+      {
+        "tool": "read_concept",
+        "args": {
+          "concept_id": "C10"
+        }
+      },
+      {
+        "tool": "read_file",
+        "args": {
+          "file_path": "/C11_rag.md"
+        }
+      },
+      {
+        "tool": "read_event",
+        "args": {
+          "event_id": "E01"
+        }
+      }
+    ],
+    "tokens_in": 17250,
+    "tokens_cache_read": 7787,
+    "tokens_cache_write": 9457,
+    "tokens_out": 1283,
+    "model_calls": 2,
+    "price_version": 2,
+    "cost_usd": 0.07453
+  },
+  "ai_decision": {
+    "action": "act",
+    "concept_id": "C11",
+    "reason": "세 후보 모두 '모름'은 없습니다. C11만 2026-11-08 객관식에서 '틀림'(잘못 알고 있음)이었고 C05(11-04)와 C10(11-07)은 '반'이었기 때문에, 규칙 순서대로 C11을 골랐습니다. 4일(11/12~11/15) 쉬고 돌아온 첫 공부라 잘못 굳어 있을 수 있는 생각부터 바로잡고, C05와 C10은 다음 공부 시작 때로 미룹니다.",
+    "style": "단계 쪼개기",
+    "explanation": "지운 문서가 계속 나오는 과정을 한 단계씩 나눠 볼게요. 1단계: 서비스가 정해진 때에 문서를 읽어 창고에 복사해 둡니다. 2단계: 누군가 원래 문서를 지워도, 창고에 들어 있는 복사본은 그대로 남아 있습니다. 3단계: 질문이 오면 서비스는 창고에서 그 복사본을 꺼내 질문과 함께 AI에게 넘기고, AI는 받은 내용을 읽고 답할 뿐입니다. 그래서 원인은 AI가 배워 버린 게 아니라 2단계의 창고에 남은 내용이고, 해결책도 창고에 담긴 내용을 바로 지우는 것입니다.",
+    "quote": "원래 문서를 지워도 다음에 다시 읽을 때까지 창고에는 옛 내용이 남아 있어서, 그 내용이 계속 꺼내질 수 있습니다.",
+    "quote_file": "C11_rag.md",
+    "question": "회사에서 RAG를 쓰는 AI 도우미가 있습니다. 원래 문서는 어제 지웠는데, AI가 오늘도 그 문서 내용을 답에 넣습니다. 가장 알맞은 이유는 무엇일까요?",
+    "choices": [
+      "AI가 그 문서를 읽으면서 머릿속에 배워 버렸기 때문",
+      "창고에 담아 둔 옛 내용이 아직 지워지지 않았기 때문",
+      "AI가 지운 문서를 인터넷에서 다시 찾아왔기 때문",
+      "문서를 지운 사람에게 지울 권한이 없었기 때문"
+    ],
+    "answer": "창고에 담아 둔 옛 내용이 아직 지워지지 않았기 때문",
+    "bundle_ids": [
+      "C05",
+      "C10"
+    ]
+  },
+  "concept": "C11",
+  "format": "객관식",
+  "card": "cards\\E01_C11.md",
+  "approval": {
+    "action": "진행표에 '설명함' 쓰기",
+    "concept": "C11",
+    "decision": "approve",
+    "reason": null
+  }
+}

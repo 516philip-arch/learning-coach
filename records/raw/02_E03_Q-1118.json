@@ -1,0 +1,11 @@
+{
+  "event_id": "Q-1118",
+  "type": "quiz_result",
+  "at": "2026-11-18T20:12:00+09:00",
+  "decision": "record_only",
+  "gate": [],
+  "bundled": [],
+  "notes": [
+    "이미 처리한 사건 → AI를 부르지 않고 기록만 (장부도 다시 바꾸지 않음)"
+  ]
+}

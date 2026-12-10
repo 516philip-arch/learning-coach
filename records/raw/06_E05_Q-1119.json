@@ -1,0 +1,28 @@
+{
+  "event_id": "Q-1119",
+  "type": "quiz_result",
+  "at": "2026-11-19T10:00:00+09:00",
+  "decision": "silent",
+  "gate": [
+    {
+      "item": 1,
+      "concept": "C07",
+      "verdict": "silent",
+      "why": "'스스로 답함' 상태이고 이번에도 맞힘 → 해결된 개념이라 끼어들지 않음"
+    },
+    {
+      "item": 2,
+      "concept": "C02",
+      "verdict": "silent",
+      "why": "'스스로 답함' 상태이고 이번에도 맞힘 → 해결된 개념이라 끼어들지 않음"
+    },
+    {
+      "item": 3,
+      "concept": "패키지 올린 사람 확인하기",
+      "verdict": "record_only",
+      "why": "장부에 없던 개념 → 따로 기록만"
+    }
+  ],
+  "bundled": [],
+  "notes": []
+}
