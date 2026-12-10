@@ -43,9 +43,9 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 
 ### 이렇게 나오면 정상
 
-| 실행 | 마지막 쪽에 나오는 줄 |
+| 실행 | 확인할 줄 (`# 다시 틀기 결과` 바로 아래) |
 |---|---|
-| `replay.py --no-ai` | `판단 채점: 7/15 맞음 (끼어들어야 함 0/6 · 끼어들지 말아야 함 7/9)` — AI 없이 거름망(규칙)만 돌린 것이라 AI가 정할 사건은 '틀림'으로 나옵니다 |
+| `replay.py --no-ai` | `판단 채점: 7/15 맞음 (끼어들어야 함 0/6 · 끼어들지 말아야 함 7/9)` — AI 없이 거름망(규칙)만 돌린 것이라, 맨 끝 채점표의 **틀림** 8줄과 '검증 실패' 메모는 정상입니다 |
 | `replay.py` | `판단 채점: 15/15 맞음` — 같은 예제로 5번 돌려 5번 모두 15/15 |
 | `tests/test_core.py` | `28개 모두 통과` |
 
@@ -60,13 +60,13 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 
 ## 심사 기준별로 볼 곳
 
-| 심사 기준 | 어디서 확인하나 |
+| 심사&nbsp;기준 | 어디서 확인하나 |
 |---|---|
-| 실제 유용성 | `runs/<시각>/cards/` 의 복습 카드. 교재 문장을 그대로 인용하고, 지난번과 다른 설명 방식으로 문제 1개 |
-| 판단 정확성 | `summary.md` 의 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9). 정답은 `examples/scenario/expected.json` |
-| 작업 완수 | `log.jsonl` 의 AI 도구 호출 — Deep Agents가 읽기 전용 도구로 장부·교재를 읽고 결정까지 이어 감. `replay.py` 로 언제든 다시 틀기 |
+| 실제&nbsp;유용성 | `runs/<시각>/cards/` 의 복습 카드. 교재 문장을 그대로 인용하고, 지난번과 다른 설명 방식으로 문제 1개 |
+| 판단&nbsp;정확성 | `summary.md` 의 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9). 정답은 `examples/scenario/expected.json` |
+| 작업&nbsp;완수 | `log.jsonl` 의 AI 도구 호출 — Deep Agents가 읽기 전용 도구로 장부·교재를 읽고 결정까지 이어 감. `replay.py` 로 언제든 다시 틀기 |
 | 개인화 | 장면 6: 사건 `E07` 에서 목표를 'AI 보안' → '웹·인터넷 기초'로 바꾸면 `E08` 에서 고르는 개념이 달라짐 |
-| 통제 · 추적 | 장면 5: 진행표 쓰기를 사람이 **거절**하면 쓰지 않고 이유를 장부에 남김. `log.jsonl` 의 `approval_decision`. LangSmith 키를 넣으면 같은 흐름이 LangSmith 프로젝트 `learning-coach` 에도 남음 |
+| 통제&nbsp;·&nbsp;추적 | 장면 5: 진행표 쓰기를 사람이 **거절**하면 쓰지 않고 이유를 장부에 남김. `log.jsonl` 의 `approval_decision`. LangSmith 키를 넣으면 같은 흐름이 LangSmith 프로젝트 `learning-coach` 에도 남음 |
 
 ### 시연 장면과 예제 사건
 
@@ -93,9 +93,14 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 - 반영은 정확히 한 번: 코치가 아직 일하는 중이면 코치가 마지막 저장 때, 이미 끝났으면 승인함이 바로 반영합니다(같은 잠금 안에서 확인). 결정은 `log.jsonl` 에 `approval_decision` 으로 남습니다.
 - 승인함은 내 컴퓨터(127.0.0.1)에서만 열리고, 화면이 넣어 둔 표(token)가 없는 요청과 다른 주소로 들어온 요청은 받지 않습니다.
 
+```powershell
+.venv\Scripts\python replay.py --approve web      # Windows
+.venv\Scripts\python approve_server.py            # Windows (또는 open_approvals.cmd 두 번 누르기)
+```
+
 ```bash
-.venv/bin/python replay.py --approve web      # Windows: .venv\Scripts\python replay.py --approve web
-.venv/bin/python approve_server.py            # Windows: .venv\Scripts\python approve_server.py (또는 open_approvals.cmd 두 번 누르기)
+.venv/bin/python replay.py --approve web           # Mac / Linux
+.venv/bin/python approve_server.py                 # Mac / Linux
 ```
 
 ## 비용과 모델
