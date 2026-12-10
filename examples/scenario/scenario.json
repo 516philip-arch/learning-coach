@@ -1,0 +1,31 @@
+{
+  "_note": "시연용 사건 순서. 이 순서대로 다시 틀면 누가 돌려도 같은 흐름이 나와야 한다. 사람이 내리는 승인 결정도 미리 적어 둔다.",
+  "start_state": {
+    "profile": "../profile.json",
+    "ledger": "../ledger.json",
+    "textbook_dir": "../textbook"
+  },
+  "events": [
+    "events/E01_study_start.json",
+    "events/E02_quiz_result.json",
+    "events/E03_quiz_result_duplicate.json",
+    "events/E04_scheduled_tick.json",
+    "events/E05_quiz_result_resolved.json",
+    "events/E06_chat_update.json",
+    "events/E07_profile_update.json",
+    "events/E08_study_start.json"
+  ],
+  "human_decisions": [
+    {
+      "after_event": "E01",
+      "action": "진행표에 '설명함' 쓰기",
+      "decision": "approve"
+    },
+    {
+      "after_event": "Q-1118",
+      "action": "진행표에 '설명함' 쓰기",
+      "decision": "reject",
+      "reason": "서술 문제를 아직 안 풀었으니 '설명함'으로 적기는 이르다"
+    }
+  ]
+}

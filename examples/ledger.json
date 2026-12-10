@@ -1,0 +1,246 @@
+{
+  "_note": "가공 사본. 실제 공부 기록의 패턴(객관식은 대부분 맞힘, 서술은 '왜' 한 고리가 빠짐, 같은 개념을 2주 뒤 다시 놓침, 며칠 쉰 뒤 점수 하락)을 본떠 새로 만든 장부입니다. 실제 퀴즈 문제·답은 들어 있지 않습니다.",
+  "as_of": "2026-11-15",
+  "last_study_date": "2026-11-11",
+  "processed_events": [],
+  "daily": {},
+  "concepts": [
+    {
+      "id": "C01",
+      "name": "시스템 프롬프트도 사용자 입력과 한 덩어리로 들어간다",
+      "goal_tags": ["AI 보안"],
+      "missing_link": "숨겨져 있어도 AI가 따로 떼어 읽지 않는다는 점",
+      "history": [
+        {"date": "2026-11-02", "quiz": "Q-1102", "format": "객관식", "result": "틀림"}
+      ],
+      "explanations": [
+        {"date": "2026-11-02", "style": "비유(한 장의 편지)"}
+      ],
+      "status": "끝",
+      "mentions": 1,
+      "textbook": null
+    },
+    {
+      "id": "C02",
+      "name": "프롬프트 인젝션을 SQL 인젝션처럼 막을 수 없는 이유",
+      "goal_tags": ["AI 보안"],
+      "missing_link": "지시와 자료를 나누는 장치가 없다는 첫째 이유",
+      "history": [
+        {"date": "2026-11-02", "quiz": "Q-1102b", "format": "서술", "result": "반"},
+        {"date": "2026-11-03", "quiz": "Q-1103", "format": "서술", "result": "맞음", "note": "스스로 답함"}
+      ],
+      "explanations": [
+        {"date": "2026-11-02", "style": "단계 쪼개기"}
+      ],
+      "status": "스스로 답함",
+      "mentions": 1,
+      "textbook": null
+    },
+    {
+      "id": "C03",
+      "name": "그림 주소로 대화 내용이 새어 나가는 원리",
+      "goal_tags": ["AI 보안", "웹·인터넷 기초"],
+      "missing_link": "화면이 그림을 불러오려고 알아서 접속한다는 점",
+      "history": [
+        {"date": "2026-11-03", "quiz": "W-1", "format": "서술", "result": "반"},
+        {"date": "2026-11-03", "quiz": "Q-1103b", "format": "서술", "result": "맞음", "note": "스스로 답함"}
+      ],
+      "explanations": [
+        {"date": "2026-11-03", "style": "장면 따라가기"}
+      ],
+      "status": "스스로 답함",
+      "mentions": 1,
+      "textbook": null
+    },
+    {
+      "id": "C04",
+      "name": "XSS를 막는 법: 손님 글을 글자로만 읽히게 바꿔 넣기",
+      "goal_tags": ["웹·인터넷 기초"],
+      "missing_link": "구별에서 멈추지 않고, 넣을 때 글자로 바꾼다는 점",
+      "history": [
+        {"date": "2026-11-03", "quiz": "Q-1103c", "format": "서술", "result": "반"}
+      ],
+      "explanations": [
+        {"date": "2026-11-03", "style": "정의 설명"}
+      ],
+      "status": "설명함",
+      "mentions": 1,
+      "textbook": "textbook/C04_xss.md"
+    },
+    {
+      "id": "C05",
+      "name": "DNS 가짜 대답(캐시 포이즈닝)과 그것이 들통나는 자리",
+      "goal_tags": ["웹·인터넷 기초", "AI 보안"],
+      "missing_link": "도장(DNSSEC)은 대답마다 찍히고, 마지막 그물은 HTTPS 첫인사라는 점",
+      "history": [
+        {"date": "2026-11-04", "quiz": "Q-1104", "format": "서술", "result": "반"}
+      ],
+      "explanations": [
+        {"date": "2026-11-04", "style": "정의 설명"},
+        {"date": "2026-11-05", "style": "정의 설명"}
+      ],
+      "status": "설명함",
+      "mentions": 2,
+      "textbook": "textbook/C05_dns_poisoning.md"
+    },
+    {
+      "id": "C06",
+      "name": "SPF: 메일의 보낸 사람 칸과 실제 보낸 서버를 나눠 보기",
+      "goal_tags": ["웹·인터넷 기초"],
+      "missing_link": "보낸 사람 칸은 마음대로 적을 수 있지만 실제 보낸 서버 주소는 못 속인다는 점",
+      "history": [
+        {"date": "2026-11-05", "quiz": "Q-1105", "format": "서술", "result": "반"}
+      ],
+      "explanations": [
+        {"date": "2026-11-05", "style": "편지 봉투 비유"}
+      ],
+      "status": "설명함",
+      "mentions": 2,
+      "textbook": null
+    },
+    {
+      "id": "C07",
+      "name": "공급망 공격: 내가 믿고 받아 쓰는 부품으로 들어온다",
+      "goal_tags": ["AI 보안"],
+      "missing_link": "피해 규모보다 '들어오는 길'이 핵심이라는 점",
+      "history": [
+        {"date": "2026-11-05", "quiz": "Q-1105b", "format": "서술", "result": "반"},
+        {"date": "2026-11-05", "quiz": "Q-1105c", "format": "객관식", "result": "맞음", "note": "스스로 답함"}
+      ],
+      "explanations": [
+        {"date": "2026-11-05", "style": "식당 납품 비유"}
+      ],
+      "status": "스스로 답함",
+      "mentions": 1,
+      "textbook": "textbook/C07_supply_chain.md"
+    },
+    {
+      "id": "C08",
+      "name": "CSP: 허락한 곳의 스크립트만 실행하게 하는 규칙",
+      "goal_tags": ["웹·인터넷 기초"],
+      "missing_link": "브라우저가 목록 밖의 스크립트를 실행하지 않는다는 점",
+      "history": [
+        {"date": "2026-11-07", "quiz": "W-2", "format": "서술", "result": "모름"}
+      ],
+      "explanations": [
+        {"date": "2026-11-07", "style": "정의 설명"},
+        {"date": "2026-11-07", "style": "출입 명단 비유"}
+      ],
+      "status": "설명함",
+      "mentions": 2,
+      "textbook": null
+    },
+    {
+      "id": "C09",
+      "name": "AI 비서를 줄이는 세 자리: 기능 · 권한 · 자율",
+      "goal_tags": ["AI 보안"],
+      "missing_link": "기능은 도구가 할 줄 아는 일, 권한은 계정에 허락된 일이라는 구분",
+      "history": [
+        {"date": "2026-11-07", "quiz": "Q-1107", "format": "객관식", "result": "틀림"},
+        {"date": "2026-11-09", "quiz": "W-3", "format": "서술", "result": "반", "note": "두 번째로 놓침"}
+      ],
+      "explanations": [
+        {"date": "2026-11-07", "style": "정의 설명"},
+        {"date": "2026-11-09", "style": "표로 비교"},
+        {"date": "2026-11-10", "style": "표로 비교"}
+      ],
+      "status": "설명함",
+      "mentions": 3,
+      "textbook": "textbook/C09_function_permission.md"
+    },
+    {
+      "id": "C10",
+      "name": "손님이 누구인지는 AI가 아니라 서버가 정한다",
+      "goal_tags": ["AI 보안"],
+      "missing_link": "신분은 로그인 표시로 정하고, 그 표시는 AI를 거치지 않는다는 점",
+      "history": [
+        {"date": "2026-11-07", "quiz": "Q-1107b", "format": "서술", "result": "반"}
+      ],
+      "explanations": [
+        {"date": "2026-11-07", "style": "정의 설명"},
+        {"date": "2026-11-08", "style": "장면 따라가기"}
+      ],
+      "status": "설명함",
+      "mentions": 2,
+      "textbook": "textbook/C10_who_checks.md"
+    },
+    {
+      "id": "C11",
+      "name": "RAG는 AI를 다시 가르치지 않는다",
+      "goal_tags": ["AI 보안"],
+      "missing_link": "지운 문서가 계속 나온 건 창고에 담아 둔 내용이 남아서라는 점",
+      "history": [
+        {"date": "2026-11-08", "quiz": "Q-1108", "format": "객관식", "result": "틀림"}
+      ],
+      "explanations": [
+        {"date": "2026-11-08", "style": "정의 설명"},
+        {"date": "2026-11-09", "style": "창고 비유"}
+      ],
+      "status": "설명함",
+      "mentions": 2,
+      "textbook": "textbook/C11_rag.md"
+    },
+    {
+      "id": "C12",
+      "name": "HTTPS가 지키지 못하는 길의 양 끝",
+      "goal_tags": ["웹·인터넷 기초"],
+      "missing_link": "HTTPS는 길 위만 지킨다: 내가 누른 가짜 주소와 서버가 만든 페이지는 못 지킨다",
+      "history": [
+        {"date": "2026-11-08", "quiz": "Q-1108b", "format": "서술", "result": "반"}
+      ],
+      "explanations": [
+        {"date": "2026-11-08", "style": "정의 설명"}
+      ],
+      "status": "설명함",
+      "mentions": 1,
+      "textbook": "textbook/C12_https_limits.md"
+    },
+    {
+      "id": "C13",
+      "name": "SameSite=Lax가 다른 사이트에서 시작된 요청을 막는 방식",
+      "goal_tags": ["웹·인터넷 기초"],
+      "missing_link": "다른 사이트에서 시작된 POST 쪽지에는 쿠키를 붙이지 않는다는 점",
+      "history": [
+        {"date": "2026-11-09", "quiz": "Q-1109", "format": "서술", "result": "반"}
+      ],
+      "explanations": [
+        {"date": "2026-11-09", "style": "정의 설명"}
+      ],
+      "status": "설명함",
+      "mentions": 1,
+      "textbook": "textbook/C13_samesite.md"
+    },
+    {
+      "id": "C14",
+      "name": "파이썬 리스트 번호는 0부터 센다",
+      "goal_tags": ["웹·인터넷 기초"],
+      "missing_link": "번호는 '첫 칸에서 몇 칸 떨어졌나'라는 점",
+      "history": [
+        {"date": "2026-11-09", "quiz": "Q-1109b", "format": "객관식", "result": "틀림"}
+      ],
+      "explanations": [
+        {"date": "2026-11-09", "style": "정의 설명"},
+        {"date": "2026-11-09", "style": "칸 그림"}
+      ],
+      "status": "설명함",
+      "mentions": 2,
+      "textbook": "textbook/C14_list_index.md"
+    },
+    {
+      "id": "C15",
+      "name": "솔트를 친 느린 해시가 막는 두 겹",
+      "goal_tags": ["웹·인터넷 기초"],
+      "missing_link": "느린 해시라서 짐작 하나마다 시간이 든다는 둘째 겹",
+      "history": [
+        {"date": "2026-11-10", "quiz": "Q-1110", "format": "서술", "result": "반"}
+      ],
+      "explanations": [
+        {"date": "2026-11-10", "style": "정의 설명"},
+        {"date": "2026-11-11", "style": "숫자 예시"}
+      ],
+      "status": "설명함",
+      "mentions": 2,
+      "textbook": "textbook/C15_slow_hash.md"
+    }
+  ]
+}

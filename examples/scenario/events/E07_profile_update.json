@@ -1,0 +1,11 @@
+{
+  "event_id": "P-1120",
+  "type": "profile_update",
+  "at": "2026-11-20T09:00:00+09:00",
+  "payload": {
+    "field": "goal.current",
+    "from": "AI 보안",
+    "to": "웹·인터넷 기초",
+    "_why": "다음 주에 웹 기초 장을 몰아 쓰기로 함"
+  }
+}

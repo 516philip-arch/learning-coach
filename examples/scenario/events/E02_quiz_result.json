@@ -1,0 +1,18 @@
+{
+  "event_id": "Q-1118",
+  "type": "quiz_result",
+  "at": "2026-11-18T20:10:00+09:00",
+  "payload": {
+    "chapter": "2부 정리 장",
+    "score": "4.5/7",
+    "items": [
+      {"no": 1, "concept_id": null, "concept_name": "웹페이지가 화면에 오기까지의 순서", "format": "객관식", "result": "맞음"},
+      {"no": 2, "concept_id": "C05", "format": "객관식", "result": "모름", "note": "가짜 DNS 대답이 들통나는 단계를 고르지 못함"},
+      {"no": 3, "concept_id": null, "concept_name": "재귀 확인자가 하는 일", "format": "객관식", "result": "맞음"},
+      {"no": 4, "concept_id": null, "concept_name": "TCP 연결 맺기", "format": "객관식", "result": "맞음"},
+      {"no": 5, "concept_id": null, "concept_name": "쿠키로 손님을 알아보는 법", "format": "객관식", "result": "맞음"},
+      {"no": 6, "concept_id": "C12", "format": "객관식", "result": "틀림", "note": "HTTPS가 지키지 못하는 양 끝을 길 위의 장치로 고름"},
+      {"no": 7, "concept_id": "C04", "format": "서술", "result": "반", "note": "막는 법은 맞힘, HTTPS와의 관계가 빠짐"}
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "event_id": "T-1118-2100",
+  "type": "scheduled_tick",
+  "at": "2026-11-18T21:00:00+09:00",
+  "payload": {
+    "name": "daily_brief"
+  }
+}

@@ -1,0 +1,17 @@
+# 비밀 값
+.env
+*.env
+!.env.example
+
+# 실제 공부 폴더 경로 등 내 컴퓨터 전용 설정
+local_config.json
+
+# 실행 결과
+runs/
+out/
+
+# 파이썬
+__pycache__/
+*.pyc
+.venv/
+venv/

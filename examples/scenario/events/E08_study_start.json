@@ -1,0 +1,8 @@
+{
+  "event_id": "E08",
+  "type": "study_start",
+  "at": "2026-11-20T13:00:00+09:00",
+  "payload": {
+    "last_study_date": "2026-11-19"
+  }
+}

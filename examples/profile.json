@@ -1,0 +1,39 @@
+{
+  "_note": "가공 사본. 실제 학습자의 공부 패턴을 본떠 만든 예제이며 실제 개인 정보는 없습니다.",
+  "learner": {
+    "label": "학습자",
+    "background": "비개발자. Claude Code와 대화하며 책을 쓰는 방식으로 보안을 공부한다.",
+    "study_method": "AI가 장 원고를 쓰면 학습자가 읽고 고친 뒤, 장 끝 퀴즈를 푼다."
+  },
+  "goal": {
+    "current": "AI 보안",
+    "options": ["AI 보안", "웹·인터넷 기초"],
+    "_why": "목표에 따라 같은 날 복습할 개념의 우선순위가 달라진다 (개인화 시연)."
+  },
+  "preferences": {
+    "question_format": {
+      "default": "객관식 1문제 (빠진 고리를 묻는 보기)",
+      "after_second_miss": "서술 1문제",
+      "if_answer_is_unknown": "보기 2~3개로 바꿔 다시 묻기",
+      "_why": "객관식이 더 재미있다. 서술은 피곤하지만 모르는 부분을 잘 짚는다."
+    },
+    "practice": {
+      "prefer": ["대화형 실습 (예: AI 챗봇에 프롬프트 인젝션 시도해 보기)"],
+      "avoid": ["터미널에서 코드 작성", "TryHackMe 같은 가상 머신 실습"]
+    },
+    "do_not_suggest_again": [
+      "틀린 문제를 다시 써 보게 하기",
+      "실습 후 3줄 요약을 직접 쓰게 하기",
+      "문서 문장 대조 과제"
+    ]
+  },
+  "limits": {
+    "questions_per_day": 1,
+    "max_mentions_per_concept": 3,
+    "quiet_activities": ["원고 편집", "그림 수정", "짧은 진행 지시"]
+  },
+  "schedule": {
+    "daily_brief_time": "21:00",
+    "usual_study_hours": "13:00-17:00"
+  }
+}

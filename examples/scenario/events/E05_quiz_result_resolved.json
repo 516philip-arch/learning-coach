@@ -1,0 +1,14 @@
+{
+  "event_id": "Q-1119",
+  "type": "quiz_result",
+  "at": "2026-11-19T10:00:00+09:00",
+  "payload": {
+    "chapter": "특별 장: 패키지 사고",
+    "score": "3/3",
+    "items": [
+      {"no": 1, "concept_id": "C07", "format": "객관식", "result": "맞음"},
+      {"no": 2, "concept_id": "C02", "format": "서술", "result": "맞음"},
+      {"no": 3, "concept_id": null, "concept_name": "패키지 올린 사람 확인하기", "format": "객관식", "result": "맞음"}
+    ]
+  }
+}
