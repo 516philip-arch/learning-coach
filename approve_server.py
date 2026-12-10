@@ -7,6 +7,7 @@
 import argparse
 import html
 import json
+import re
 import secrets
 import sys
 import urllib.parse
@@ -36,6 +37,16 @@ def nice_day(day: str | None) -> str:
         return f"{d.month}월 {d.day}일"
     except (TypeError, ValueError):
         return esc(day)
+
+
+def after_label(before: str | None, after: str | None) -> str:
+    """'설명함 (2026-11-18, 코치)' → '설명함 · 11/18 코치가 다시 설명' — 이미 같은 상태일 때도 무엇이 바뀌는지 보이게."""
+    m = re.fullmatch(r"(.+?) \((\d{4})-(\d{2})-(\d{2}), 코치\)", after or "")
+    if not m:
+        return after or ""
+    status, _, month, day = m.groups()
+    again = "다시 " if (before or "").strip() == status else ""
+    return f"{status} · {int(month)}/{int(day)} 코치가 {again}설명"
 
 
 def collect(runs_dir: Path) -> tuple[list[dict], list[dict]]:
@@ -149,9 +160,9 @@ def render_item(req: dict, token: str) -> str:
       <p class="meta">{nice_day(req.get("day"))} 공부 · 사건 {esc(req["event_id"])}</p>
       <h3>{esc(req["concept_id"])} {esc(req.get("concept_name"))}</h3>
       <div class="change">
-        <span class="label">진행표를 이렇게 바꿀까요?</span>
+        <span class="label">진행표에 이렇게 적을까요?</span>
         <span class="pill">{esc(req.get("before"))}</span><span aria-hidden="true">→</span>
-        <span class="pill after">{esc(req.get("after"))}</span>
+        <span class="pill after">{esc(after_label(req.get("before"), req.get("after")))}</span>
       </div>
       <p class="why"><b>코치가 이 개념을 고른 이유</b>{esc(req.get("reason"))}</p>
       {card}
