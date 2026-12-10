@@ -278,7 +278,7 @@ def main() -> None:
     profile = load_json(ROOT / "examples" / "profile.json")
     profile["goal"]["current"] = "웹·인터넷 기초"  # 12/5 무렵 공부하던 범위 (4-5 칸: 2부 정리)
 
-    def approver(event_id, action, cid):
+    def approver(event_id, action, cid, context=None):
         return args.approve, ("실제 시험: 승인 화면 대신 미리 정한 답" if args.approve != "approve" else None)
 
     coach = Coach(profile, Ledger(ledger_data), out / "textbook", out, approver, use_ai=not args.no_ai,

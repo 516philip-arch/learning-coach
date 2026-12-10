@@ -5,14 +5,15 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from . import card, gate, verify
+from . import approvals, card, gate, verify
 from .judge import Decision, judge
-from .ledger import MISS_WEIGHT, Ledger, days_off, event_day, save_json
+from .ledger import MISS_WEIGHT, Ledger, days_off, event_day
 from .redact import confusion_lines, find_hidden_instructions, redact, redact_private_all
 from .verify import SHORT_CHOICE
 
-# 승인 묻기: (사건 번호, 하려는 일, 개념 번호) → (approve/reject/pending, 이유)
-Approver = Callable[[str, str, str], tuple[str, str | None]]
+# 승인 묻기: (사건 번호, 하려는 일, 개념 번호, 보여 줄 내용) → (approve/edit/reject/pending, 이유[, 고친 말])
+# 고친 말은 edit 일 때 진행표에 대신 쓸 말이다.
+Approver = Callable[[str, str, str, dict], tuple]
 
 PROGRESS_ACTION = "진행표에 '설명함' 쓰기"
 
@@ -33,6 +34,11 @@ class Coach:
 
     # ------------------------------------------------------------------ 입구
     def handle(self, event: dict) -> dict:
+        out = self._handle(event)
+        self._checkpoint()
+        return out
+
+    def _handle(self, event: dict) -> dict:
         if self.private_words:  # 이름·회사 같은 단어는 어떤 사건이든 AI·기록에 닿기 전에 가린다
             event = redact_private_all(event, self.private_words)
         out = {"event_id": event["event_id"], "type": event["type"], "at": event["at"],
@@ -60,6 +66,9 @@ class Coach:
             self.profile.update(profile)
             for p in (self.out_dir / "cards").glob(f"{event['event_id']}_*.md"):
                 p.unlink()
+            for req in approvals.requests(self.out_dir):  # 이 사건에서 남긴 '물을 것'도 거둔다
+                if req["event_id"] == event["event_id"] and req["_decision"] is None:
+                    (self.out_dir / approvals.APPROVAL_DIR / f"{req['id']}.json").unlink(missing_ok=True)
             out = {**out, "decision": "error", "bundled": [], "error": f"{type(e).__name__}: {e}"}
             out["notes"] = [f"처리 실패 → 장부를 되돌리고 처리함 표시 안 함 ({type(e).__name__})"]
         self._write_log(out)
@@ -233,32 +242,54 @@ class Coach:
         self.ledger.remove_from_bundle(chosen)
         out.update(decision="act", concept=chosen, format=cand["format"],
                    card=str(card_path.relative_to(self.out_dir)))
-        self._ask_approval(event, out, chosen, day)
+        self._ask_approval(event, out, chosen, day, decision, cand["format"])
 
-    def _ask_approval(self, event: dict, out: dict, cid: str, day: str) -> None:
-        verdict, reason = self.approver(event["event_id"], PROGRESS_ACTION, cid)
+    def _ask_approval(self, event: dict, out: dict, cid: str, day: str, decision: Decision, fmt: str) -> None:
+        concept = self.ledger.concept(cid)
+        # 승인 화면이 보여 줄 내용: 무엇을 왜 바꾸는지, 근거, 카드 내용 (조사: 버튼보다 맥락이 먼저)
+        context = {"day": day, "event_at": event["at"], "concept_name": concept["name"],
+                   "before": self.progress[cid], "after": approvals.written_text(day),
+                   "card": out.get("card"), "format": fmt,
+                   **{k: getattr(decision, k) for k in
+                      ("reason", "style", "explanation", "quote", "quote_file", "question", "choices", "answer")}}
+        verdict, reason, *rest = self.approver(event["event_id"], PROGRESS_ACTION, cid, context)
+        text = rest[0] if rest else None
         out["approval"] = {"action": PROGRESS_ACTION, "concept": cid, "decision": verdict, "reason": reason}
-        self.ledger.record_approval(cid, day, PROGRESS_ACTION, verdict, reason)
-        if verdict == "approve":
-            self.progress[cid] = f"설명함 ({day}, 코치)"
-            if self.ledger.concept(cid)["status"] == "모름":
-                self.ledger.concept(cid)["status"] = "설명함"
-            out["notes"].append("사용자 승인 → 진행표에 씀")
+        if verdict in ("approve", "edit", "reject"):
+            if verdict == "edit" and not text:
+                raise ValueError("고쳐서 승인인데 진행표에 쓸 말이 없음")
+            note = approvals.apply_decision(self.ledger, self.progress, {"concept_id": cid, "day": day,
+                                                                         "action": PROGRESS_ACTION},
+                                            {"decision": verdict, "reason": reason, "text": text})
+            who = {"approve": "사용자 승인", "edit": "사용자가 고쳐서 승인", "reject": "사용자"}[verdict]
+            out["notes"].append(f"{who} → {note}" if verdict != "reject" else f"사용자 {note}")
         else:
-            out["notes"].append(f"사용자 {'거절' if verdict == 'reject' else '응답 없음'} → 진행표에 쓰지 않음"
-                                + (f" (이유: {reason})" if reason else ""))
+            self.ledger.record_approval(cid, day, PROGRESS_ACTION, verdict, reason)
+            out["notes"].append("아직 답 없음 → 진행표에 쓰지 않음" + (f" (이유: {reason})" if reason else ""))
 
     # ------------------------------------------------------------------ 기록
     def _write_log(self, out: dict) -> None:
         with (self.out_dir / "log.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(out, ensure_ascii=False) + "\n")
 
-    def save(self) -> None:
-        save_json(self.out_dir / "ledger_after.json", self.ledger.data)
-        rows = ["# 진행표 — 아직 모르는 것 (대역)", "", "| 개념 | 상태 |", "|---|---|"]
-        for c in self.ledger.data["concepts"]:
-            rows.append(f"| {c['id']} {c['name']} | {self.progress[c['id']]} |")
-        (self.out_dir / "progress.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    def _checkpoint(self) -> list[str]:
+        """사건 하나를 끝낼 때마다: 승인 화면에서 그사이 내린 결정을 반영하고 장부·진행표를 남긴다.
+        (코치가 도중에 꺼져도 승인 화면이 이어서 반영할 수 있게 결과 파일을 늘 최신으로 둔다)"""
+        with approvals.run_lock(self.out_dir):
+            notes = approvals.apply_pending_in_memory(self.out_dir, self.ledger, self.progress)
+            approvals.write_state(self.out_dir, self.ledger.data, self.progress)
+        return notes
+
+    def save(self) -> list[str]:
+        """장부·진행표를 남기고 '일을 마침' 표시를 한다. 이후 결정은 승인 화면이 바로 반영한다."""
+        with approvals.run_lock(self.out_dir):
+            notes = approvals.apply_pending_in_memory(self.out_dir, self.ledger, self.progress)
+            approvals.write_state(self.out_dir, self.ledger.data, self.progress)
+            (self.out_dir / approvals.DONE_MARK).write_text("코치가 일을 마침\n", encoding="utf-8")
+            close = getattr(self.approver, "close", None)
+            if close:  # 잠금 안에서 놓아야, 화면이 '살아 있음'으로 보고 결정만 남긴 채 끝나는 틈이 없다
+                close()
+        return notes
 
 
 def question_format(item: dict, misses: int) -> str:

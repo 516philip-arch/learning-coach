@@ -102,6 +102,8 @@ if scenario:
             bad(f"승인 결정: 없는 사건 {d['after_event']}")
         if d["decision"] not in {"approve", "edit", "reject"}:
             bad(f"승인 결정: 값이 이상함 {d['decision']!r}")
+        if d["decision"] == "edit" and not d.get("text"):
+            bad(f"승인 결정 {d['after_event']}: 고쳐서 승인(edit)이면 진행표에 쓸 말(text)이 있어야 함")
 
 if expected:
     for case in expected["cases"]:

@@ -2,7 +2,9 @@
 
 import copy
 import json
+import os
 import re
+import time
 from datetime import date, datetime
 from pathlib import Path
 
@@ -17,7 +19,17 @@ def load_json(path: Path) -> dict:
 
 
 def save_json(path: Path, data: dict) -> None:
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    """임시 파일에 다 쓴 뒤 한 번에 바꿔 끼운다 (읽는 쪽이 반쯤 쓴 파일을 보지 않게)."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    for i in range(50):  # 윈도에서는 다른 쪽이 잠깐 열어 두면 바꿔 끼우기가 실패할 수 있다
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == 49:
+                raise
+            time.sleep(0.02)
 
 
 def event_day(event: dict) -> str:

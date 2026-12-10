@@ -4,6 +4,7 @@
     python replay.py              # AI 판단까지 (API 키 필요, 사건마다 비용 발생)
     python replay.py --no-ai      # AI 없이 거름망·장부 흐름만 확인 (비용 없음)
     python replay.py --only E01,E02,E03   # 앞에서부터 이 사건들만
+    python replay.py --approve web        # 승인을 '코치 승인함' 화면에서 직접 고르기
 
 결과는 runs/<시각>/ 에 남는다: log.jsonl(사건별 기록), cards/(복습 카드), ledger_after.json, progress.md, summary.md
 """
@@ -16,6 +17,7 @@ from pathlib import Path
 
 from coach.env import PRICES, ROOT, load_env, model_name
 from coach.ledger import Ledger, load_json
+from coach.approvals import QueueApprover, requests
 from coach.pipeline import Coach
 
 SCENARIO = ROOT / "examples" / "scenario" / "scenario.json"
@@ -25,11 +27,11 @@ def make_approver(human_decisions: list[dict]):
     """미리 적어 둔 사람의 결정을 차례로 돌려준다 (시연·심사 때 같은 결과가 나오게)."""
     remaining = list(human_decisions)
 
-    def approver(event_id: str, action: str, concept_id: str):
+    def approver(event_id: str, action: str, concept_id: str, context: dict | None = None):
         for d in remaining:
             if d["after_event"] == event_id and d["action"] == action:
                 remaining.remove(d)
-                return d["decision"], d.get("reason")
+                return d["decision"], d.get("reason"), d.get("text")
         return "pending", "미리 적어 둔 결정이 없음"
 
     return approver
@@ -111,6 +113,9 @@ def main() -> None:
     ap.add_argument("--no-ai", action="store_true", help="AI 없이 흐름만 확인")
     ap.add_argument("--only", help="이 사건 번호까지만 (쉼표로 구분, 파일 이름 앞부분 E01 등)")
     ap.add_argument("--out", help="결과 폴더 (기본: runs/<시각>)")
+    ap.add_argument("--approve", choices=["script", "web"], default="script",
+                    help="script: 시나리오에 미리 적은 결정 (기본, 누가 돌려도 같은 결과) / "
+                         "web: 승인 화면에서 직접 고르기 (기다리는 승인으로 남김)")
     args = ap.parse_args()
 
     load_env()
@@ -124,7 +129,8 @@ def main() -> None:
 
     out_dir = Path(args.out) if args.out else ROOT / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
-    coach = Coach(profile, ledger, textbook_dir, out_dir, make_approver(scenario["human_decisions"]), use_ai)
+    approver = QueueApprover(out_dir) if args.approve == "web" else make_approver(scenario["human_decisions"])
+    coach = Coach(profile, ledger, textbook_dir, out_dir, approver, use_ai)
 
     files = scenario["events"]
     if args.only:
@@ -147,10 +153,14 @@ def main() -> None:
                 print(f"     · {n}")
     finally:
         # 도중에 멈춰도(Ctrl+C 등) 여기까지의 장부·진행표·요약은 남긴다
-        coach.save()
+        for n in coach.save():
+            print(f"   · 승인 화면에서 이미 고른 결정 반영 — {n}")
         print()
         print(write_summary(out_dir, outcomes, grade(outcomes, expected), use_ai))
         print(f"결과 폴더: {out_dir}")
+        waiting = [r for r in requests(out_dir) if r["_decision"] is None]
+        if waiting:
+            print(f"\n기다리는 승인 {len(waiting)}개 → 바탕 화면의 '코치 승인함'을 두 번 눌러 열어 주세요.")
 
 
 if __name__ == "__main__":

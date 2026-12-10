@@ -277,6 +277,161 @@ def test_merged_items_use_short_choice_when_essay_unknown():
         assert any("보기 2~3개" in x for x in o.get("verify_failed", [])), o.get("verify_failed")
 
 
+def _queue_coach(run: Path):
+    """승인을 '기다리는 승인'으로 남기는 코치. AI 판단·검증은 가짜로 바꿔 E01에서 C11을 고르게 한다."""
+    import coach.pipeline as pl
+    from coach.approvals import QueueApprover
+
+    patched = (pl.judge, pl.verify.check)
+    pl.judge = lambda *a, **k: (Decision(action="act", concept_id="C11", reason="4일 쉬고 돌아옴", style="비유",
+                                         explanation="설명", quote="인용", quote_file="C11_rag.md",
+                                         question="문제", choices=["가", "나", "다", "라"], answer="가"),
+                                {"tokens_in": 0})
+    pl.verify.check = lambda *a, **k: []
+    coach = Coach(load_json(EX / "profile.json"), Ledger(load_json(EX / "ledger.json")), EX / "textbook", run,
+                  QueueApprover(run), use_ai=True)
+    return coach, lambda: (setattr(pl, "judge", patched[0]), setattr(pl.verify, "check", patched[1]))
+
+
+def test_queue_approval_decided_while_coach_running():
+    from coach.approvals import decide, requests
+
+    with tempfile.TemporaryDirectory() as d:
+        run = Path(d)
+        coach, restore = _queue_coach(run)
+        start = coach.progress["C11"]
+        try:
+            o = coach.handle(_event("E01_study_start.json"))
+        finally:
+            restore()
+        assert o["decision"] == "act" and o["approval"]["decision"] == "pending", o
+        assert coach.progress["C11"] == start  # 답이 오기 전에는 쓰지 않음
+        req = requests(run)[0]
+        assert req["before"] == start and req["after"].startswith("설명함 (") and req["reason"]
+        # 코치가 아직 일하는 중에 승인 → 결정만 남고, 코치의 마지막 저장 때 반영
+        assert "일을 마치면" in decide(run, req["id"], "approve")
+        notes = coach.save()
+        assert len(notes) == 1
+        assert load_json(run / "progress.json")["C11"] == req["after"]
+        c11 = next(c for c in load_json(run / "ledger_after.json")["concepts"] if c["id"] == "C11")
+        assert c11["status"] == "설명함" and c11["approvals"][-1]["decision"] == "approve"
+        try:
+            decide(run, req["id"], "reject")
+            raise AssertionError("두 번 결정되면 안 됨")
+        except ValueError:
+            pass
+        assert len(coach.save()) == 0  # 다시 저장해도 두 번 반영하지 않음
+
+
+def test_queue_approval_decided_after_coach_done():
+    from coach.approvals import decide, requests
+
+    for verdict, text, expect in [("edit", "설명 들음, 서술은 아직", "설명 들음, 서술은 아직"),
+                                  ("reject", None, None)]:
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            coach, restore = _queue_coach(run)
+            start = coach.progress["C11"]
+            expect = expect or start  # 거절이면 처음 상태 그대로
+            try:
+                coach.handle(_event("E01_study_start.json"))
+            finally:
+                restore()
+            coach.save()
+            req = requests(run)[0]
+            if verdict == "edit":
+                try:
+                    decide(run, req["id"], "edit", text="  ")
+                    raise AssertionError("빈 말로 고쳐서 승인되면 안 됨")
+                except ValueError:
+                    pass
+            decide(run, req["id"], verdict, reason="아직 이르다" if verdict == "reject" else None, text=text)
+            assert load_json(run / "progress.json")["C11"] == expect
+            assert expect in (run / "progress.md").read_text(encoding="utf-8")
+            c11 = next(c for c in load_json(run / "ledger_after.json")["concepts"] if c["id"] == "C11")
+            assert c11["approvals"][-1]["decision"] == verdict
+            logs = [json.loads(x) for x in (run / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+            assert logs[-1]["type"] == "approval_decision" and logs[-1]["applied_by"] == "승인 화면"
+
+
+def test_queue_approval_when_coach_dies_midway():
+    """코드 검토: 코치 창을 도중에 닫아도(잠금이 풀림) 그사이 내린 결정은 승인 화면이 반영한다."""
+    from coach.approvals import QueueApprover, coach_alive, decide, finish_abandoned, requests
+
+    with tempfile.TemporaryDirectory() as d:
+        run = Path(d)
+        coach, restore = _queue_coach(run)
+        try:
+            coach.handle(_event("E01_study_start.json"))
+        finally:
+            restore()
+        assert coach_alive(run) and (run / "ledger_after.json").exists()  # 사건마다 결과 파일을 남김
+        req = requests(run)[0]
+        assert "일을 마치면" in decide(run, req["id"], "edit", text="꺼지기 전에 고친 말")
+        coach.approver.close()  # 창을 닫은 것과 같음: save() 없이 잠금만 풀림
+        assert not coach_alive(run) and not (run / "done").exists()
+        finish_abandoned(run)
+        assert load_json(run / "progress.json")["C11"] == "꺼지기 전에 고친 말"
+        assert requests(run)[0]["_decision"]["applied_by"] == "승인 화면"
+        # 같은 폴더를 다른 코치가 다시 쓰려 하면 거절 (결정이 섞이거나 사라지지 않게)
+        try:
+            QueueApprover(run)
+            raise AssertionError("승인 요청이 있는 폴더를 다시 쓰면 안 됨")
+        except ValueError:
+            pass
+
+
+def test_approval_screen_blocks_foreign_requests():
+    """승인 화면: 표(token)가 없거나 다른 주소로 들어온 요청은 받지 않는다."""
+    import http.client
+    import threading
+    import urllib.parse as up
+
+    from approve_server import make_handler
+    from http.server import ThreadingHTTPServer
+
+    from coach.approvals import requests
+
+    with tempfile.TemporaryDirectory() as d:
+        runs = Path(d)
+        run = runs / "20261210-000000"
+        run.mkdir()
+        coach, restore = _queue_coach(run)
+        try:
+            coach.handle(_event("E01_study_start.json"))
+        finally:
+            restore()
+        coach.save()
+        rid = requests(run)[0]["id"]
+        server = ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = server.server_address[1]
+        server.RequestHandlerClass = make_handler(runs, "TOKEN123", port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def call(method, path, body=None, host=f"127.0.0.1:{port}"):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request(method, path, body=body, headers={"Host": host,
+                                                        "Content-Type": "application/x-www-form-urlencoded"})
+            r = c.getresponse()
+            return r.status, r.read().decode("utf-8")
+
+        try:
+            status, page = call("GET", "/")
+            assert status == 200 and "C11" in page and "기다리는 승인 (1)" in page
+            assert call("GET", "/", host="evil.example:80")[0] == 403
+            form = {"run": run.name, "id": rid, "verdict": "approve"}
+            assert call("POST", "/decide", up.urlencode({**form, "token": "wrong"}))[0] == 403
+            assert call("POST", "/decide", up.urlencode({**form, "token": "TOKEN123", "run": ".."}))[0] == 303
+            assert requests(run)[0]["_decision"] is None  # 잘못된 폴더는 처리 안 됨
+            assert call("POST", "/decide", up.urlencode({**form, "token": "TOKEN123"}))[0] == 303
+            assert requests(run)[0]["_decision"]["decision"] == "approve"
+            status, page = call("GET", "/")
+            assert "기다리는 승인 (0)" in page and "최근에 고른 것" in page
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
