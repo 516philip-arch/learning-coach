@@ -68,7 +68,7 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 - **판단 정확성** — `summary.md` 의 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9). 정답은 `examples/scenario/expected.json`
 - **작업 완수** — `log.jsonl` 의 AI 도구 호출. Deep Agents가 읽기 전용 도구로 장부·교재를 읽고 결정까지 이어 감. `replay.py` 로 언제든 다시 틀기
 - **개인화** — 장면 6: 사건 `E07` 에서 목표를 'AI 보안' → '웹·인터넷 기초'로 바꾸면 `E08` 에서 고르는 개념이 달라짐
-- **통제 · 추적** — 장면 5: 진행표 쓰기를 사람이 **거절**하면 쓰지 않고 이유를 장부에 남김. `log.jsonl` 의 `approval_decision`. LangSmith 키를 넣으면 같은 흐름이 LangSmith 프로젝트 `learning-coach` 에도 남음
+- **통제 · 추적** — 장면 5: 진행표 쓰기를 사람이 **거절**하면 쓰지 않고 이유를 장부에 남김. `log.jsonl` 의 `approval_decision`. LangSmith 키를 넣으면 같은 흐름이 LangSmith 프로젝트 `learning-coach` 에도 남음. 기록 1(판단 Q-1118)의 실제 LangSmith 실행은 [로그인 없이 볼 수 있음](https://smith.langchain.com/public/7fe7d26d-a588-47b0-b7af-2238402daabc/r/01a25fbf-e8c3-77bf-868e-3b561f03a0d4)
 
 ### 시연 장면과 예제 사건
 
