@@ -17,6 +17,7 @@ from pathlib import Path
 
 from coach.env import KRW_PER_USD, PRICES, ROOT, load_env, model_name
 from coach.ledger import Ledger, load_json
+from coach.answers import load_question
 from coach.approvals import QueueApprover, requests
 from coach.pipeline import Coach
 
@@ -58,6 +59,10 @@ def grade(outcomes: list[dict], expected: dict) -> list[dict]:
         else:
             ok = o["decision"] == case["decision"]
             why = f"결정 {o['decision']} (정답 {case['decision']})"
+            if "result" in case:  # 카드 답: 채점 결과와, 진행표에 쓸지 물었는지도 본다
+                asked = (o.get("approval") or {}).get("action")
+                ok = ok and o.get("result") == case["result"] and asked == case["approval"]
+                why += f", 채점 {o.get('result')} (정답 {case['result']}), 승인 요청 {asked or '없음'} (정답 {case['approval'] or '없음'})"
             if case["decision"] == "act":
                 allowed = case.get("concept_one_of") or [case.get("concept")]
                 ok = ok and o.get("concept") in allowed
@@ -68,6 +73,15 @@ def grade(outcomes: list[dict], expected: dict) -> list[dict]:
         rows.append({"scene": case["scene"], "event": case["event"], "ok": ok, "why": why, "must": case["must"],
                      "want": case["decision"]})
     return rows
+
+
+def fill_pick(event: dict, out_dir: Path) -> dict:
+    """예제 사건의 '맞는 보기를 고른다'(_pick: right)를 이번 카드의 실제 보기 번호로 바꾼다 (보기 순서는 돌릴 때마다 다르다)."""
+    payload = event.get("payload", {})
+    question = load_question(out_dir, payload.get("card")) if payload.get("_pick") == "right" else None
+    if question is None:
+        return event
+    return {**event, "payload": {**payload, "choice": question["choices"].index(question["answer"]) + 1}}
 
 
 def split_score(done: list[dict]) -> str:
@@ -156,7 +170,7 @@ def main() -> None:
         for rel in files:
             event = load_json(base / rel)
             print(f"▶ {Path(rel).name} ...", flush=True)
-            o = coach.handle(event)
+            o = coach.handle(fill_pick(event, out_dir))
             outcomes.append(o)
             extra = f" {o.get('concept', '')}" + (f" (미룸: {', '.join(o['bundled'])})" if o["bundled"] else "")
             print(f"   → {o['decision']}{extra}")

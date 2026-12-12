@@ -1,5 +1,5 @@
 {
-  "_note": "사건마다 코치가 해야 할 행동. 판단 채점(정답률)과 시연 확인에 쓴다. decision: act(지금 끼어듦) / bundle(다음 공부 시작 때로 미룸) / silent(침묵) / record_only(기록만). scene 숫자 = 시연 장면 번호, '채점' = 시연에는 안 나오고 판단 채점에만 쓰는 사례. 끼어들어야 함(act) 6 / 끼어들지 말아야 함(bundle·silent·record_only) 9.",
+  "_note": "사건마다 코치가 해야 할 행동. 판단 채점(정답률)과 시연 확인에 쓴다. decision: act(지금 끼어듦) / bundle(다음 공부 시작 때로 미룸) / silent(침묵) / record_only(기록만). scene 숫자 = 시연 장면 번호, '채점' = 시연에는 안 나오고 판단 채점에만 쓰는 사례. 끼어들어야 함(act) 8 / 끼어들지 말아야 함(bundle·silent·record_only) 12.",
   "cases": [
     {
       "event": "E01",
@@ -178,6 +178,66 @@
       "situation": "같은 퀴즈에서 고르지 않은 나머지 후보",
       "must": [
         "하루 1문제라 C13은 버리지 않고 다음 공부 시작 때로 미룬다"
+      ]
+    },
+    {
+      "event": "ANS-1124-1",
+      "scene": 9,
+      "decision": "record_only",
+      "result": "모름",
+      "approval": null,
+      "situation": "C15 서술 문제에 '모르겠어요'",
+      "must": [
+        "AI를 부르지 않고 '모름'으로 적는다",
+        "C15를 다음 공부 시작 때 볼 묶음에 넣는다"
+      ]
+    },
+    {
+      "event": "NEXT-1124",
+      "scene": 9,
+      "decision": "act",
+      "concept": "C15",
+      "question_format": "객관식(보기 2~3개)",
+      "situation": "'더 쉬운 말로 다시'를 고름",
+      "must": [
+        "부탁받은 일이라 하루 1문제 한도를 따지지 않고 바로 새 카드를 낸다",
+        "앞 카드와 다른 설명 방식을 쓴다",
+        "서술에 '모름'이었으니 보기 2~3개로 묻는다"
+      ]
+    },
+    {
+      "event": "ANS-1124-2",
+      "scene": 9,
+      "decision": "record_only",
+      "result": "맞음",
+      "approval": null,
+      "situation": "새 카드를 읽고 바로 맞힘",
+      "must": [
+        "읽고 바로 맞힌 것이라 '스스로 답함'으로 적지 않는다",
+        "사흘 뒤(11/27) 다시 확인할 날을 잡는다"
+      ]
+    },
+    {
+      "event": "S-1127",
+      "scene": 10,
+      "decision": "act",
+      "concept": "C15",
+      "question_format": "객관식",
+      "situation": "맞힌 지 사흘 뒤 공부 시작",
+      "must": [
+        "설명을 접어 두고 문제를 먼저 낸다",
+        "앞에서 낸 문제를 그대로 다시 내지 않는다"
+      ]
+    },
+    {
+      "event": "ANS-1127",
+      "scene": 10,
+      "decision": "record_only",
+      "result": "맞음",
+      "approval": "진행표에 '스스로 답함' 쓰기",
+      "situation": "설명 없이 다시 맞힘",
+      "must": [
+        "'스스로 답함'은 승인을 받은 뒤에만 적는다 (사람: 승인)"
       ]
     }
   ]

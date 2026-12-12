@@ -1,5 +1,5 @@
 {
-  "_note": "시연용 사건 순서. 이 순서대로 다시 틀면 누가 돌려도 같은 흐름이 나와야 한다. 사람이 내리는 승인 결정도 미리 적어 둔다. E01~E08은 시연 장면, E09~E13은 판단 채점을 15사례로 늘리려고 이어 붙인 사건이다 (같은 학습자의 다음 나흘).",
+  "_note": "시연용 사건 순서. 이 순서대로 다시 틀면 누가 돌려도 같은 흐름이 나와야 한다. 사람이 내리는 승인 결정도 미리 적어 둔다. E01~E08은 시연 장면, E09~E13은 판단 채점을 15사례로 늘리려고 이어 붙인 사건이다 (같은 학습자의 다음 나흘). E14~E18은 카드에 답하고, 새 설명을 부탁하고, 사흘 뒤 설명 없이 다시 확인하는 이야기다.",
   "start_state": {
     "profile": "../profile.json",
     "ledger": "../ledger.json",
@@ -18,7 +18,12 @@
     "events/E10_quiz_result_resolved_missed.json",
     "events/E11_scheduled_tick.json",
     "events/E12_chat_update_answer.json",
-    "events/E13_quiz_result_signal_tiebreak.json"
+    "events/E13_quiz_result_signal_tiebreak.json",
+    "events/E14_card_answer_unknown.json",
+    "events/E15_card_next_easier.json",
+    "events/E16_card_answer_right.json",
+    "events/E17_study_start_recheck.json",
+    "events/E18_card_answer_recheck.json"
   ],
   "human_decisions": [
     {
@@ -31,6 +36,11 @@
       "action": "진행표에 '설명함' 쓰기",
       "decision": "reject",
       "reason": "서술 문제를 아직 안 풀었으니 '설명함'으로 적기는 이르다"
+    },
+    {
+      "after_event": "ANS-1127",
+      "action": "진행표에 '스스로 답함' 쓰기",
+      "decision": "approve"
     }
   ]
 }

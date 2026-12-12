@@ -16,6 +16,10 @@ def triage_concept(ledger: Ledger, profile: dict, cid: str, result: str | None =
         return "candidate", f"'{c['status']}' 상태였지만 다시 놓침({result})"
     if result is not None and result not in MISS:
         return "record_only", f"맞힘({result}) → 이력만 더함"
+    if result is None and c.get("confirmed_on"):
+        return "silent", f"{c['confirmed_on']}에 설명 없이 다시 맞힘 → 진행표에 적을지 답을 기다리는 중"
+    if result is None and c.get("recheck_on"):
+        return "silent", f"카드 문제를 맞힘 → {c['recheck_on']}에 설명 없이 다시 물을 차례"
     if c["mentions"] >= limit:
         return "silent", f"이미 {c['mentions']}번 설명함(한도 {limit}) → 같은 말을 더 하지 않음"
     return "candidate", f"아직 '{c['status']}' 상태" + (f", 이번 결과 {result}" if result else "")

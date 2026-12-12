@@ -25,9 +25,13 @@ VERDICTS = {"approve", "edit", "reject"}
 WAITING_REASON = "코치 승인함에서 기다리는 중"
 
 
-def written_text(day: str) -> str:
+PROGRESS_ACTION = "진행표에 '설명함' 쓰기"
+SOLVED_ACTION = "진행표에 '스스로 답함' 쓰기"
+
+
+def written_text(day: str, action: str = PROGRESS_ACTION) -> str:
     """승인하면 진행표에 쓰는 말."""
-    return f"설명함 ({day}, 코치)"
+    return f"스스로 답함 ({day}, 코치)" if action == SOLVED_ACTION else f"설명함 ({day}, 코치)"
 
 
 # ---------------------------------------------------------------- 잠금
@@ -99,12 +103,23 @@ def apply_decision(ledger: Ledger, progress: dict, request: dict, decision: dict
     cid, day = request["concept_id"], request["day"]
     verdict = decision["decision"]
     note = decision.get("reason") if verdict == "reject" else decision.get("text")
+    concept, solved = ledger.concept(cid), request["action"] == SOLVED_ACTION
+    if verdict != "reject":  # 묻고 나서 사정이 달라졌으면 쓰지 않는다
+        late = ("그 뒤에 다시 놓쳐서" if solved and concept.get("confirmed_on") != day else
+                "그 뒤에 '스스로 답함'으로 적어서" if not solved and day <= concept.get("solved_on", "") else None)
+        if late:
+            ledger.record_approval(cid, day, request["action"], "outdated", late)
+            return f"진행표에 쓰지 않음 ({late} 지난 요청이 됨)"
     ledger.record_approval(cid, day, request["action"], verdict, note)
     if verdict in ("approve", "edit"):
-        progress[cid] = decision["text"] if verdict == "edit" else written_text(day)
-        if ledger.concept(cid)["status"] == "모름":
-            ledger.concept(cid)["status"] = "설명함"
+        progress[cid] = decision["text"] if verdict == "edit" else written_text(day, request["action"])
+        if solved:
+            concept.update(status="스스로 답함", solved_on=day)
+        elif concept["status"] == "모름":
+            concept["status"] = "설명함"
         return f"진행표에 씀: {progress[cid]}" + (" (사용자가 고친 말)" if verdict == "edit" else "")
+    if solved:  # 학습자가 아직 아니라고 함 → 다시 복습 후보가 된다
+        concept.pop("confirmed_on", None)
     return "거절 → 진행표에 쓰지 않음" + (f" (이유: {note})" if note else "")
 
 
@@ -238,10 +253,11 @@ def finish_abandoned(run_dir: Path) -> None:
 class QueueApprover:
     """승인을 바로 받지 않고 '기다리는 승인'으로 남기는 승인자. 답은 승인 화면에서 받는다."""
 
-    def __init__(self, run_dir: Path):
+    def __init__(self, run_dir: Path, resume: bool = False):
+        """resume = 끝난 실행을 이어서 함 (카드 답이 들어왔을 때)."""
         self.run_dir = run_dir
         d = _dir(run_dir)
-        if d.is_dir() and any(d.iterdir()):
+        if not resume and d.is_dir() and any(d.iterdir()):
             raise ValueError(f"이미 승인 요청이 있는 실행 폴더예요. 새 폴더를 쓰세요: {run_dir}")
         d.mkdir(parents=True, exist_ok=True)
         # 일하는 동안 쥐고 있는 잠금. 승인 화면은 이것으로 코치가 살아 있는지 안다.

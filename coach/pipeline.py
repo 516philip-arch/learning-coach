@@ -6,9 +6,10 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from . import approvals, card, gate, quiz_log, verify
-from .judge import Decision, judge
-from .ledger import MISS_WEIGHT, Ledger, days_off, event_day
+from . import answers, approvals, card, gate, quiz_log, verify
+from .approvals import PROGRESS_ACTION, SOLVED_ACTION
+from .judge import Decision, grade_essay, judge
+from .ledger import MISS_WEIGHT, Ledger, days_off, event_day, load_json, save_json
 from .redact import confusion_lines, find_hidden_instructions, redact, redact_private_all
 from .verify import SHORT_CHOICE
 
@@ -16,7 +17,7 @@ from .verify import SHORT_CHOICE
 # 고친 말은 edit 일 때 진행표에 대신 쓸 말이다.
 Approver = Callable[[str, str, str, dict], tuple]
 
-PROGRESS_ACTION = "진행표에 '설명함' 쓰기"
+START_FILE = "coach.json"  # 이 실행을 나중에 이어서 할 때 필요한 것 (프로필 · 교재 폴더)
 
 
 class Coach:
@@ -32,6 +33,17 @@ class Coach:
         (out_dir / "cards").mkdir(parents=True, exist_ok=True)
         # 진행표("아직 모르는 것" 표)의 대역. 실제로 쓸 때는 사용자의 보안 폴더 진행표가 된다.
         self.progress = {c["id"]: c["status"] for c in ledger.data["concepts"]}
+
+    @classmethod
+    def resume(cls, run_dir: Path, approver: Approver, use_ai: bool = True,
+               private_words: list[str] | None = None) -> "Coach":
+        """끝난 실행을 이어서 한다 (카드 답이 들어왔을 때). approver 가 '일하는 중' 잠금을 쥔 뒤에 부른다."""
+        with approvals.run_lock(run_dir):
+            start = load_json(run_dir / START_FILE)
+            coach = cls(start["profile"], Ledger(load_json(run_dir / "ledger_after.json")),
+                        Path(start["textbook_dir"]), run_dir, approver, use_ai, private_words)
+            coach.progress = load_json(run_dir / "progress.json")
+        return coach
 
     # ------------------------------------------------------------------ 입구
     def handle(self, event: dict) -> dict:
@@ -95,6 +107,7 @@ class Coach:
         mine |= {p for c in self.ledger.data["concepts"]
                  for ext in ("md", "svg")  # 카드 글과 카드 그림
                  for p in (self.out_dir / "cards").glob(f"{glob.escape(event_id)}_{c['id']}*.{ext}")}
+        mine |= set((self.out_dir / answers.QUESTION_DIR).glob(f"{glob.escape(event_id)}_*.json"))
         return mine | {self.out_dir / approvals.APPROVAL_DIR / f"{r['id']}.json"
                        for r in approvals.requests(self.out_dir)
                        if r["event_id"] == event_id and r["_decision"] is None}
@@ -215,6 +228,8 @@ class Coach:
         last = event["payload"].get("last_study_date") or self.ledger.data.get("last_study_date")
         off = days_off(last, day) if last else 0
         self.ledger.data["last_study_date"] = day
+        if self._recheck(event, out):
+            return
         bundle = self.ledger.bundle_ids()
         pool = bundle or [c["id"] for c in self.ledger.open_concepts()]
         situation = (f"공부 시작. 마지막 공부 {last}, {off}일 쉬고 돌아옴." if off else f"공부 시작. 마지막 공부 {last}.")
@@ -222,6 +237,8 @@ class Coach:
         self._review(event, out, pool, situation)
 
     def _on_scheduled_tick(self, event: dict, out: dict) -> None:
+        if self._recheck(event, out):
+            return
         bundle = self.ledger.bundle_ids()
         if not bundle:
             out["decision"] = "silent"
@@ -264,7 +281,109 @@ class Coach:
             self.profile["goal"]["current"] = p["to"]
             out["notes"].append(f"목표 변경: {p['from']} → {p['to']}")
 
+    def _card_of(self, event: dict, out: dict) -> dict | None:
+        """답이나 고른 것이 가리키는 카드의 문제. 받을 수 없으면 까닭을 적고 None."""
+        name = event["payload"].get("card")
+        question = answers.load_question(self.out_dir, name)
+        if question is None:
+            out["notes"].append(f"없는 카드: {name} → 기록만")
+        elif answers.retired(self.ledger, name):
+            out["notes"].append("풀지 않아도 되는 카드 (퀴즈 결과가 고쳐짐) → 기록만")
+        else:
+            return question
+        return None
+
+    def _on_card_answer(self, event: dict, out: dict) -> None:
+        question = self._card_of(event, out)
+        if question is None:
+            return
+        name, cid, day = question["card"], question["concept_id"], event_day(event)
+        if answers.answer_of(self.ledger, name):
+            out["notes"].append("이미 답한 카드 → 처음 낸 답만 남기고 기록만")
+            return
+        graded, checked = answers.grade_choice(question, event["payload"]), {}
+        if graded is None:  # 서술 답: 비밀 값을 가린 뒤 AI가 교재를 읽고 채점
+            said, _ = redact(str(event["payload"]["text"]).strip()[:2000], self.private_words)
+            event["payload"]["text"] = said
+            result, checked = self._grade_essay(event, out, question, said)
+        else:
+            result, said = graded
+        note = answers.record(self.ledger, question, day, result, said, checked, self.profile)
+        out.update(concept=cid, result=result, answered=name)
+        out["notes"].append(f"카드 답 채점: {result} → {note}")
+        if question["kind"] == answers.RECHECK and result == "맞음":
+            self._ask_approval(event, out, cid, day, SOLVED_ACTION, {
+                "reason": f"{card.korean_day(question['solved_on'])}에 카드 문제를 맞혔고, 오늘 설명 없이 낸 새 문제도 맞혔어요.",
+                "format": question["format"], "question": question["question"], "said": said})
+
+    def _grade_essay(self, event: dict, out: dict, question: dict, said: str) -> tuple[str, dict]:
+        if not self.use_ai:
+            raise ValueError("서술 답은 AI가 있어야 채점할 수 있음")
+        book = (self.textbook_dir / question["quote_file"]).read_text(encoding="utf-8")
+        runs = []
+        for _ in range(2):  # 근거 문장이 교재에 없으면 한 번만 다시 채점한다
+            grade, info = grade_essay(self.ledger, event, question, said, self.textbook_dir)
+            runs.append(info)
+            if verify.quote_in_book(grade.quote, book):
+                break
+        else:
+            raise ValueError("채점 근거가 교재에 없어 채점하지 않음")
+        out["ai"], out["ai_grade"] = _sum_runs(runs), grade.model_dump()
+        return grade.result, {"good": grade.good, "missing": grade.missing, "quote": grade.quote}
+
+    def _on_card_next(self, event: dict, out: dict) -> None:
+        question, want = self._card_of(event, out), event["payload"].get("want")
+        if question is None:
+            return
+        if want not in answers.NEXT:
+            raise ValueError(f"모르는 선택: {want!r}")
+        name, cid, day = question["card"], question["concept_id"], event_day(event)
+        if name in self.ledger.data["card_next"]:
+            out["notes"].append("이미 고른 카드 → 기록만")
+            return
+        answered = answers.answer_of(self.ledger, name)
+        answers.choose_next(self.ledger, name, want)
+        out["notes"].append(f"학습자가 고름: {answers.NEXT[want]}")
+        if want == "skip":
+            out["decision"] = "silent"
+            return
+        limit = self.profile["limits"].get("followups_per_day", answers.FOLLOWUPS_PER_DAY)
+        if answers.followups_today(self.ledger, day) >= limit:
+            self.ledger.add_to_bundle(cid, day, f"'{answers.NEXT[want]}'를 골랐지만 오늘 더 만들 수 있는 카드를 다 씀")
+            out.update(decision="bundle", bundled=[cid], capped=True)
+            out["notes"].append(f"오늘 더 만들 수 있는 카드 {limit}장을 다 씀 → 다음 공부 시작 때로 미룸")
+            return
+        # 부탁받은 설명이라 하루 문제 한도를 따지지 않는다. 서술에 '모름'이었으면 보기 2~3개로 (학습자 선호)
+        unknown = question["format"] == "서술" and (answered or {}).get("result") == "모름"
+        how = ("지난 카드보다 낱말과 장면을 더 쉽고 짧게 쓴다." if want == "easier"
+               else "같은 빠진 고리를 전혀 다른 장면과 인물로 보여 준다.")
+        self._decide(event, out, [{"concept_id": cid, "format": SHORT_CHOICE if unknown else "객관식",
+                                   "note": "학습자가 직접 부탁함"}],
+                     f"학습자가 방금 카드를 보고 '{answers.NEXT[want]}'를 골랐다. 부탁받은 일이니 act 로 새 카드를 쓴다. "
+                     f"{how} {_last_card(question, answered)}", asked=answers.NEXT[want])
+
     # ------------------------------------------------------------------ 공통 판단
+    def _recheck(self, event: dict, out: dict) -> bool:
+        """맞힌 카드를 다시 물을 날이 됐으면 설명 없이 묻는 카드를 낸다. 할 일이 있었으면 True."""
+        day = event_day(event)
+        ready = answers.due(self.ledger, day)
+        if not ready or not gate.question_room(self.ledger, self.profile, day):
+            return False
+        match, rest = gate.goal_first(self.ledger, self.profile, [c["id"] for c in ready])
+        cid = (match + rest)[0]
+        last = next(a for a in reversed(self.ledger.data["answers"]) if a["concept_id"] == cid)
+        question = answers.load_question(self.out_dir, last["card"])
+        if event["type"] == "study_start":
+            self.ledger.data["last_study_date"] = day
+        out["gate"].append({"concept": cid, "verdict": "candidate",
+                            "why": f"{last['day']}에 카드 문제를 맞힘 → 설명 없이도 떠올리는지 확인할 날"})
+        self._decide(event, out, [{"concept_id": cid, "format": "객관식", "note": "맞힌 뒤 다시 확인할 날"}],
+                     f"학습자가 {last['day']}에 이 개념의 카드 문제를 맞혔다. 설명을 읽고 바로 맞힌 것이라, "
+                     "며칠 지난 오늘도 스스로 떠올리는지 확인하는 카드를 act 로 쓴다. 학습자는 문제를 먼저 풀고 설명은 나중에 본다. "
+                     "그래서 문제는 설명이나 그림을 안 봐도 뜻이 통해야 하고, 답을 흘리는 말을 넣지 않는다. "
+                     + _last_card(question, last), solved_on=last["day"])
+        return True
+
     def _review(self, event: dict, out: dict, pool: list[str], situation: str) -> None:
         """공부 시작·예약 시각: 복습할 개념 하나를 고른다 (평소 형식 = 객관식)."""
         candidates = []
@@ -284,12 +403,13 @@ class Coach:
         self._decide(event, out, candidates, situation)
 
     def _decide(self, event: dict, out: dict, candidates: list[dict], situation: str,
-                quiz: str | None = None) -> None:
+                quiz: str | None = None, asked: str | None = None, solved_on: str | None = None) -> None:
+        """asked = 학습자가 부탁한 것(카드 뒤에 고른 것). solved_on = 다시 확인 카드이면 지난 카드를 맞힌 날."""
         day = event_day(event)
         for cand in candidates:
             cand["goal_match"] = self.profile["goal"]["current"] in self.ledger.concept(cand["concept_id"])["goal_tags"]
 
-        if not gate.question_room(self.ledger, self.profile, day):
+        if not asked and not gate.question_room(self.ledger, self.profile, day):
             for cand in candidates:
                 self.ledger.add_to_bundle(cand["concept_id"], day, "오늘 문제 한도를 이미 씀", quiz)
             out["decision"] = "bundle"
@@ -316,7 +436,9 @@ class Coach:
 
         # AI 판단대로 나머지 후보를 나눈다: bundle_ids 는 다음 공부 시작 때로, 나머지는 침묵
         cand_ids = [c["concept_id"] for c in candidates]
-        if problems and self.use_ai:
+        if solved_on:  # 다시 확인할 날짜가 장부에 남아 있어, 카드를 못 냈으면 다음 공부 때 저절로 다시 온다
+            to_bundle = []
+        elif problems and self.use_ai:
             # 카드를 못 냈다고 놓친 개념을 잊지 않게 다음 공부 시작 때로 넘긴다.
             # 교재가 없는 개념은 언제 다시 해도 검사를 통과할 수 없으니, 묶음에 남아 다른 복습을 막지 않게 뺀다
             to_bundle = [cid for cid in cand_ids if self.ledger.concept(cid)["textbook"]]
@@ -327,7 +449,7 @@ class Coach:
         elif decision.action == "bundle":
             to_bundle = [cid for cid in decision.bundle_ids if cid in cand_ids] or cand_ids
         elif decision.action == "silent":
-            to_bundle = []
+            to_bundle = cand_ids if asked else []  # 학습자가 부탁한 것은 버리지 않고 다음 공부 때로
             out["notes"].append(f"AI 판단: 침묵 ({decision.reason})")
         else:
             to_bundle = [cid for cid in decision.bundle_ids if cid in cand_ids and cid != decision.concept_id]
@@ -357,41 +479,54 @@ class Coach:
             image.write_text(svg, encoding="utf-8")
         else:  # 앞서 실패한 처리가 남긴 그림이 이 카드의 것처럼 보이지 않게
             image.unlink(missing_ok=True)
-        card_path.write_text(card.render(decision, concept, cand["format"], event, image.name if svg else None), encoding="utf-8")
+        card_path.write_text(card.render(decision, concept, cand["format"], event, image.name if svg else None,
+                                         solved_on, asked), encoding="utf-8")
+        answers.save_question(self.out_dir, card_path.stem, {
+            "concept_id": chosen, "concept_name": concept["name"], "day": day, "format": cand["format"],
+            "kind": answers.RECHECK if solved_on else answers.REVIEW, "solved_on": solved_on, "asked": asked,
+            "why": card.why_now(concept), **decision.model_dump(include={
+                "title", "style", "scenes", "explanation", "quote", "quote_file", "question", "choices", "answer"})})
         grounds = quiz_log.evidence(self.ledger, chosen, quiz)
         if grounds:
             self.ledger.data["cards"].append({"file": card_path.relative_to(self.out_dir).as_posix(),
                                               "event": event["event_id"], "concept_id": chosen, "quizzes": grounds})
 
-        self.ledger.count_question(day)
-        self.ledger.record_explanation(chosen, day, decision.style, decision.title)
+        if asked:
+            today = self.ledger.data["daily"].setdefault(day, {})
+            today["followups"] = today.get("followups", 0) + 1
+        else:
+            self.ledger.count_question(day)
+        self.ledger.record_explanation(chosen, day, decision.style, decision.title, card_path.stem, bool(asked or solved_on))
         self.ledger.remove_from_bundle(chosen)
+        if solved_on:
+            concept["recheck_card"] = card_path.stem  # 답할 때까지 같은 확인 카드를 또 내지 않는다
         out.update(decision="act", concept=chosen, format=cand["format"],
                    card=str(card_path.relative_to(self.out_dir)))
-        self._ask_approval(event, out, chosen, day, decision, cand["format"])
+        if asked or solved_on:  # 같은 개념의 '설명함'을 또 묻지 않는다. 다시 확인은 맞힌 뒤에 '스스로 답함'으로 묻는다
+            return
+        self._ask_approval(event, out, chosen, day, PROGRESS_ACTION, {
+            "card": out.get("card"), "format": cand["format"], "scenes": [s.model_dump() for s in decision.scenes],
+            **{k: getattr(decision, k) for k in
+               ("reason", "style", "title", "explanation", "quote", "quote_file", "question", "choices", "answer")}})
 
-    def _ask_approval(self, event: dict, out: dict, cid: str, day: str, decision: Decision, fmt: str) -> None:
+    def _ask_approval(self, event: dict, out: dict, cid: str, day: str, action: str, shown: dict) -> None:
         concept = self.ledger.concept(cid)
         # 승인 화면이 보여 줄 내용: 무엇을 왜 바꾸는지, 근거, 카드 내용 (조사: 버튼보다 맥락이 먼저)
         context = {"day": day, "event_at": event["at"], "concept_name": concept["name"],
-                   "before": self.progress[cid], "after": approvals.written_text(day),
-                   "card": out.get("card"), "format": fmt,
-                   "scenes": [s.model_dump() for s in decision.scenes],
-                   **{k: getattr(decision, k) for k in
-                      ("reason", "style", "title", "explanation", "quote", "quote_file", "question", "choices", "answer")}}
-        verdict, reason, *rest = self.approver(event["event_id"], PROGRESS_ACTION, cid, context)
+                   "before": self.progress[cid], "after": approvals.written_text(day, action), **shown}
+        verdict, reason, *rest = self.approver(event["event_id"], action, cid, context)
         text = rest[0] if rest else None
-        out["approval"] = {"action": PROGRESS_ACTION, "concept": cid, "decision": verdict, "reason": reason}
+        out["approval"] = {"action": action, "concept": cid, "decision": verdict, "reason": reason}
         if verdict in ("approve", "edit", "reject"):
             if verdict == "edit" and not text:
                 raise ValueError("고쳐서 승인인데 진행표에 쓸 말이 없음")
             note = approvals.apply_decision(self.ledger, self.progress, {"concept_id": cid, "day": day,
-                                                                         "action": PROGRESS_ACTION},
+                                                                         "action": action},
                                             {"decision": verdict, "reason": reason, "text": text})
             who = {"approve": "사용자 승인", "edit": "사용자가 고쳐서 승인", "reject": "사용자"}[verdict]
             out["notes"].append(f"{who} → {note}" if verdict != "reject" else f"사용자 {note}")
         else:
-            self.ledger.record_approval(cid, day, PROGRESS_ACTION, verdict, reason)
+            self.ledger.record_approval(cid, day, action, verdict, reason)
             out["notes"].append("아직 답 없음 → 진행표에 쓰지 않음" + (f" (이유: {reason})" if reason else ""))
 
     # ------------------------------------------------------------------ 기록
@@ -404,14 +539,18 @@ class Coach:
         (코치가 도중에 꺼져도 승인 화면이 이어서 반영할 수 있게 결과 파일을 늘 최신으로 둔다)"""
         with approvals.run_lock(self.out_dir):
             notes = approvals.apply_pending_in_memory(self.out_dir, self.ledger, self.progress)
-            approvals.write_state(self.out_dir, self.ledger.data, self.progress)
+            self._write_state()
         return notes
+
+    def _write_state(self) -> None:
+        approvals.write_state(self.out_dir, self.ledger.data, self.progress)
+        save_json(self.out_dir / START_FILE, {"profile": self.profile, "textbook_dir": str(self.textbook_dir.resolve())})
 
     def save(self) -> list[str]:
         """장부·진행표를 남기고 '일을 마침' 표시를 한다. 이후 결정은 승인 화면이 바로 반영한다."""
         with approvals.run_lock(self.out_dir):
             notes = approvals.apply_pending_in_memory(self.out_dir, self.ledger, self.progress)
-            approvals.write_state(self.out_dir, self.ledger.data, self.progress)
+            self._write_state()
             (self.out_dir / approvals.DONE_MARK).write_text("코치가 일을 마침\n", encoding="utf-8")
             close = getattr(self.approver, "close", None)
             if close:  # 잠금 안에서 놓아야, 화면이 '살아 있음'으로 보고 결정만 남긴 채 끝나는 틈이 없다
@@ -425,6 +564,25 @@ def question_format(item: dict, misses: int) -> str:
     if item["format"] == "서술" and item["result"] == "모름":
         return SHORT_CHOICE
     return "서술" if misses >= 2 else "객관식"
+
+
+def _last_card(question: dict | None, answered: dict | None) -> str:
+    """AI에게 알려 줄 지난 카드: 같은 설명·같은 문제를 되풀이하지 않게. 장부만 새 폴더로 이어 쓰면 파일이 없을 수 있다."""
+    if question is None:
+        return ""
+    said = f" 학습자의 답: {answered['said']!r} ({answered['result']})." if answered else " 아직 문제에 답하지 않았다."
+    return (f"지난 카드 — 방식: {question['style']}, 제목: {question.get('title')!r}, 문제: {question['question']!r}.{said} "
+            "지난 카드의 문제를 다시 내지 않는다.")
+
+
+def _sum_runs(runs: list[dict]) -> dict:
+    """채점을 두 번 했으면 토큰과 비용을 더한다."""
+    total = dict(runs[-1])
+    for key in ("tokens_in", "tokens_cache_read", "tokens_cache_write", "tokens_out", "model_calls"):
+        total[key] = sum(r.get(key, 0) for r in runs)
+    costs = [r.get("cost_usd") for r in runs]
+    total["cost_usd"] = None if None in costs else round(sum(costs), 5)
+    return total
 
 
 def _stub_decision(candidates: list[dict]) -> Decision:

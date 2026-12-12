@@ -14,7 +14,8 @@ EX = ROOT / "examples"
 STATUSES = {"모름", "설명함", "스스로 답함", "끝"}
 RESULTS = {"맞음", "반", "틀림", "모름"}
 FORMATS = {"객관식", "서술"}
-EVENT_TYPES = {"quiz_result", "study_start", "scheduled_tick", "chat_update", "profile_update"}
+EVENT_TYPES = {"quiz_result", "study_start", "scheduled_tick", "chat_update", "profile_update",
+               "card_answer", "card_next"}
 
 problems = []
 

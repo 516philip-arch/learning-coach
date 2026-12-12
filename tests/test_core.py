@@ -8,12 +8,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from coach.approvals import QueueApprover, coach_alive  # noqa: E402
 from coach.env import cost_usd  # noqa: E402
 from coach.judge import Decision  # noqa: E402
 from coach.ledger import Ledger, load_json  # noqa: E402
 from coach.pipeline import Coach  # noqa: E402
 from coach.redact import redact  # noqa: E402
-from coach.verify import quote_in_book  # noqa: E402
+from coach.verify import SHORT_CHOICE, quote_in_book  # noqa: E402
 
 EX = ROOT / "examples"
 BOOK = (EX / "textbook" / "C05_dns_poisoning.md").read_text(encoding="utf-8")
@@ -1167,6 +1168,418 @@ def test_approval_page_shows_picture():
     page = render_explanation({"scenes": _scenes(says="<b>안녕"), "explanation": "끝 <i>말"})
     assert "<svg" in page and "<li>1번 글이에요.</li>" in page and "<b>안녕" not in page and "<i>말" not in page
     assert render_explanation({"explanation": "옛 카드"}) == "<p>옛 카드</p>"  # 그림이 없던 때의 승인 요청
+
+
+# ---------------------------------------------------------------- 카드 답 돌려받기
+def _study_coach(out: Path, approver=None):
+    """카드마다 설명 방식이 달라지는 가짜 판단. AI에게 간 상황 글을 asked 에 모은다."""
+    import coach.pipeline as pl
+
+    coach, restore = _judged_coach(out, approver=approver)
+    plain, asked = pl.judge, []
+
+    def fake(ledger, profile, event, situation, candidates, book_dir):
+        decision, info = plain(ledger, profile, event, situation, candidates, book_dir)
+        asked.append(situation)
+        decision.style, decision.question = f"방식 {len(asked)}", f"문제 {len(asked)}"
+        return decision, info
+
+    pl.judge = fake
+    return coach, restore, asked
+
+
+def _card(kind: str, eid: str, at: str, card: str, **payload) -> dict:
+    return {"event_id": eid, "type": kind, "at": at, "payload": {"card": card, **payload}}
+
+
+DAY1, DAY4 = "2026-11-24T14:00:00+09:00", "2026-11-27T14:00:00+09:00"
+
+
+def test_card_answer_loop_until_solved():
+    """모름 → 더 쉬운 말로 → 맞힘 → 사흘 뒤 설명 없이 → 맞힘 → 승인받아 '스스로 답함'."""
+    with tempfile.TemporaryDirectory() as d:
+        out, asks = Path(d), []
+        coach, restore, situations = _study_coach(out, lambda eid, action, cid, ctx: (asks.append(action), ("approve", None))[1])
+        c = coach.ledger.concept("C05")
+        try:
+            assert coach.handle(_one("Q1", DAY1, "모름"))["format"] == "서술"
+            assert c["mentions"] == 1
+            o = coach.handle(_card("card_answer", "A1", DAY1, "Q1_C05", unknown=True))
+            assert o["result"] == "모름" and "ai" not in o and coach.ledger.bundle_ids() == ["C05"]
+            o = coach.handle(_card("card_next", "N1", DAY1, "Q1_C05", want="easier"))  # 하루 한도를 이미 썼어도 부탁이면 낸다
+            assert o["decision"] == "act" and o["format"] == SHORT_CHOICE and coach.ledger.bundle_ids() == []
+            assert "더 쉬운 말로" in situations[-1] and "모르겠어요" in situations[-1]
+            assert c["mentions"] == 0 and coach.ledger.questions_today("2026-11-24") == 1  # 카드에서 놓쳐 다시 0부터, 부탁받은 것은 세지 않음
+            assert [e.get("answer") for e in c["explanations"][-2:]] == ["모름", None]
+            o = coach.handle(_card("card_answer", "A2", DAY1, "N1_C05", choice=1))
+            assert o["result"] == "맞음" and c["recheck_on"] == "2026-11-27" and c["status"] == "설명함"
+            assert asks == ["진행표에 '설명함' 쓰기"]  # 읽고 바로 맞힌 것으로는 '스스로 답함'을 묻지 않는다
+            early = coach.handle({"event_id": "S0", "type": "study_start", "at": "2026-11-26T14:00:00+09:00", "payload": {}})
+            assert early.get("concept") != "C05"
+            o = coach.handle({"event_id": "S1", "type": "study_start", "at": DAY4, "payload": {}})
+            assert o["decision"] == "act" and o["concept"] == "C05" and "approval" not in o
+            md = (out / "cards" / "S1_C05.md").read_text(encoding="utf-8")
+            assert md.index("## 문제 하나") < md.index("풀고 나서 설명 보기") < md.index("## 다시 설명할게요")
+            o = coach.handle(_card("card_answer", "A3", DAY4, "S1_C05", choice=1))
+        finally:
+            restore()
+        assert asks[-1] == "진행표에 '스스로 답함' 쓰기" and c["status"] == "스스로 답함"
+        assert coach.progress["C05"] == "스스로 답함 (2026-11-27, 코치)" and "recheck_on" not in c
+
+
+def test_recheck_missed_or_refused_comes_back():
+    """다시 확인에서 놓치거나 승인을 거절하면 '스스로 답함'으로 적지 않고 다시 복습 후보가 된다."""
+    for pick, verdict in ((2, "approve"), (1, "reject")):
+        with tempfile.TemporaryDirectory() as d:
+            coach, restore, _ = _study_coach(Path(d), lambda *a: (verdict, "아직 자신이 없어요"))
+            c = coach.ledger.concept("C11")
+            try:
+                coach.handle(_one("Q1", DAY1, "반", cid="C11"))
+                coach.ledger.data["bundle"] = []
+                coach.handle(_card("card_next", "N1", DAY1, "Q1_C11", want="example"))
+                coach.handle(_card("card_answer", "A1", DAY1, "N1_C11", choice=1))
+                coach.handle({"event_id": "S1", "type": "study_start", "at": DAY4, "payload": {}})
+                coach.handle(_card("card_answer", "A2", DAY4, "S1_C11", choice=pick))
+            finally:
+                restore()
+            assert c["status"] == "설명함" and not {"recheck_on", "confirmed_on"} & set(c)
+            assert ("C11" in coach.ledger.bundle_ids()) == (pick == 2)
+
+
+def test_quiz_miss_cancels_recheck():
+    """카드를 맞혔어도 그 뒤 퀴즈에서 또 놓치면 다시 확인이 아니라 놓친 것으로 다룬다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d))
+        try:
+            coach.handle(_one("Q1", DAY1, "모름"))
+            coach.handle(_card("card_next", "N1", DAY1, "Q1_C05", want="easier"))
+            coach.handle(_card("card_answer", "A1", DAY1, "N1_C05", choice=1))
+            o = coach.handle(_one("Q2", "2026-11-25T14:00:00+09:00", "틀림"))
+        finally:
+            restore()
+        assert o["decision"] == "act" and "recheck_on" not in coach.ledger.concept("C05")
+
+
+def test_card_answer_is_taken_once_and_only_for_real_cards():
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d))
+        try:
+            coach.handle(_one("Q1", DAY1, "모름"))
+            coach.handle(_card("card_next", "N1", DAY1, "Q1_C05", want="easier"))
+            for n, want in (("X1", {"choice": 9}), ("X2", {"choice": True}), ("X3", {})):  # 없는 보기 → 장부 그대로
+                assert coach.handle(_card("card_answer", n, DAY1, "N1_C05", **want))["decision"] == "error"
+            assert coach.ledger.data["answers"] == []
+            coach.handle(_card("card_answer", "A1", DAY1, "N1_C05", choice=2))
+            coach.handle(_card("card_answer", "A2", DAY1, "N1_C05", choice=1))  # 정답을 보고 다시 낸 답
+            assert [a["result"] for a in coach.ledger.data["answers"]] == ["틀림"]
+            for bad in ("없는_카드", "../coach", "", None):
+                assert any("없는 카드" in x for x in coach.handle(_card("card_answer", f"B{bad}", DAY1, bad, choice=1))["notes"])
+            assert coach.handle(_card("card_next", "N2", DAY1, "Q1_C05", want="example"))["decision"] == "record_only"  # 두 번 누름
+        finally:
+            restore()
+
+
+def test_followups_have_a_daily_cap():
+    """부탁받은 카드도 하루 3장까지. 넘으면 버리지 않고 다음 공부 시작 때로."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, situations = _study_coach(Path(d))
+        try:
+            coach.handle(_one("Q1", DAY1, "모름"))
+            card = "Q1_C05"
+            for n in range(1, 5):
+                o = coach.handle(_card("card_next", f"N{n}", DAY1, card, want="example"))
+                card = f"N{n}_C05"
+        finally:
+            restore()
+        assert o["decision"] == "bundle" and o["bundled"] == ["C05"] and len(situations) == 4
+
+
+def test_essay_answer_is_graded_with_book_evidence():
+    """서술 답은 AI가 채점하되, 근거가 교재에 없으면 한 번 더 채점하고 그래도 없으면 적지 않는다. 비밀 값은 가린다."""
+    import coach.pipeline as pl
+    from coach.judge import Grade
+
+    good = "가짜 대답은 HTTPS 첫인사에서 들통난다."
+    for quotes, want in (([good], "반"), (["지어낸 근거 문장입니다 정말로요.", good], "반"), (["지어낸 근거 문장입니다 정말로요."] * 2, None)):
+        with tempfile.TemporaryDirectory() as d:
+            coach, restore, _ = _study_coach(Path(d))
+            left, said_to_ai, original = list(quotes), [], pl.grade_essay
+
+            def fake(ledger, event, question, said, book_dir):
+                said_to_ai.append(said + json.dumps(event, ensure_ascii=False))
+                return (Grade(result="반", good="첫 고리는 맞아요.", missing="마지막 고리가 빠졌어요.", quote=left.pop(0)),
+                        {"tokens_in": 10, "tokens_out": 1, "cost_usd": 0.01})
+
+            pl.grade_essay = fake
+            try:
+                coach.handle(_one("Q1", DAY1, "틀림"))
+                o = coach.handle(_card("card_answer", "A1", DAY1, "Q1_C05", text="도장을 봐요 password=hunter2secret"))
+            finally:
+                pl.grade_essay = original
+                restore()
+            assert o.get("result") == want and (o["decision"] == "error") == (want is None)
+            assert len(coach.ledger.data["answers"]) == (want is not None) and not left
+            assert "hunter2secret" not in json.dumps([said_to_ai, coach.ledger.data], ensure_ascii=False)
+            if want:
+                assert o["ai"]["cost_usd"] == 0.01 * len(quotes)
+
+
+def test_ai_hears_which_styles_worked():
+    from coach.answers import style_results
+
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d))
+        try:
+            coach.handle(_one("Q1", DAY1, "모름"))
+            assert style_results(coach.ledger) == ""  # 답한 카드가 없으면 AI에게 보내는 글도 예전과 같다
+            coach.handle(_card("card_answer", "A1", DAY1, "Q1_C05", unknown=True))
+            coach.handle(_card("card_next", "N1", DAY1, "Q1_C05", want="easier"))
+            coach.handle(_card("card_answer", "A2", DAY1, "N1_C05", choice=1))
+        finally:
+            restore()
+        assert style_results(coach.ledger) == "방식 1 0/1 · 방식 2 1/1"
+
+
+def test_answer_on_screen():
+    """화면에서 답하기: 정답은 답하기 전에 화면에 없고, 끝난 실행을 이어서 장부에 남는다."""
+    import threading
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from approve_server import make_handler
+
+    with tempfile.TemporaryDirectory() as d:
+        run = Path(d) / "runs" / "r1"
+        run.mkdir(parents=True)
+        coach, restore, _ = _study_coach(run, QueueApprover(run))
+        try:
+            coach.handle(_one("Q1", DAY1, "모름"))
+            coach.handle(_card("card_next", "N1", DAY1, "Q1_C05", want="easier"))
+        finally:
+            restore()
+        coach.save()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = server.server_address[1]
+        server.RequestHandlerClass = make_handler(run.parent, "tok", port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{port}"
+        get = lambda path="/": urllib.request.urlopen(base + path).read().decode()  # noqa: E731
+
+        def post(path, **form):
+            return urllib.request.urlopen(base + path, urllib.parse.urlencode(
+                {"token": "tok", "run": "r1", "card": "N1_C05", **form}).encode()).read().decode()
+
+        try:
+            page = get()
+            assert "문제 2" in page and "정답" not in page and 'name="choice"' in page
+            try:
+                post("/answer", token="x", choice=1)
+                raise AssertionError("표가 틀린 요청을 받음")
+            except urllib.error.HTTPError as e:
+                assert e.code == 403
+            assert "처리하지 못했어요" in post("/answer", card="../../x", choice=1)
+            page = post("/answer", choice=2)
+            assert "아쉽게 틀렸어요" in page and "정답" in page and "더 쉬운 말로 다시" in page
+            page = post("/next", want="skip")
+            assert "다음 공부를 시작할 때" in page
+        finally:
+            server.shutdown()
+            server.server_close()
+        after = load_json(run / "ledger_after.json")
+        assert [a["result"] for a in after["answers"]] == ["틀림"] and after["card_next"]["N1_C05"] == "skip"
+        assert (run / "done").exists() and not coach_alive(run)
+
+
+def test_essay_on_screen_keeps_the_draft_when_grading_fails():
+    """서술 답은 뒤에서 채점한다. 실패하면 까닭과 함께 써 둔 글이 칸에 그대로 남고, 다시 내면 채점된다."""
+    import os
+    import threading
+    import time
+    import urllib.parse
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    import coach.pipeline as pl
+    from approve_server import make_handler
+    from coach.judge import Grade
+
+    with tempfile.TemporaryDirectory() as d:
+        run = Path(d) / "runs" / "r1"
+        run.mkdir(parents=True)
+        coach, restore, _ = _study_coach(run, QueueApprover(run))
+        try:
+            coach.handle(_one("Q1", DAY1, "모름"))
+        finally:
+            restore()
+        coach.save()
+        replies = [ValueError("AI가 대답하지 않음"),
+                   (Grade(result="반", good="첫 고리는 맞아요.", missing="끝 고리가 빠졌어요.",
+                          quote="가짜 대답은 HTTPS 첫인사에서 들통난다."), {"cost_usd": 0.01})]
+
+        def fake(*a):
+            time.sleep(0.2)
+            r = replies.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        original, pl.grade_essay = pl.grade_essay, fake
+        key = os.environ.get("ANTHROPIC_API_KEY")
+        os.environ["ANTHROPIC_API_KEY"] = "test"
+        server = ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = server.server_address[1]
+        server.RequestHandlerClass = make_handler(run.parent, "tok", port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{port}"
+        get = lambda path="/": urllib.request.urlopen(base + path).read().decode()  # noqa: E731
+
+        def answer() -> str:
+            page = urllib.request.urlopen(base + "/answer", urllib.parse.urlencode(
+                {"token": "tok", "run": "r1", "card": "Q1_C05", "text": "도장을 <확인>해요"}).encode()).read().decode()
+            assert "쓰는 중이에요" in page and "<textarea name" not in page
+            for _ in range(100):
+                now = json.loads(get("/count"))
+                if not now["busy"]:
+                    return get(now["to"].split("#")[0])
+                time.sleep(0.05)
+            raise AssertionError("채점이 끝나지 않음")
+
+        try:
+            page = answer()
+            assert "AI가 대답하지 않음" in page and "도장을 &lt;확인&gt;해요</textarea>" in page
+            page = answer()
+            assert "반은 맞았어요" in page and "끝 고리가 빠졌어요." in page and "</textarea>" not in page
+        finally:
+            server.shutdown()
+            server.server_close()
+            pl.grade_essay = original
+            os.environ.pop("ANTHROPIC_API_KEY")
+            if key is not None:
+                os.environ["ANTHROPIC_API_KEY"] = key
+        assert [a["result"] for a in load_json(run / "ledger_after.json")["answers"]] == ["반"]
+
+
+def _solve_until_recheck(coach, cid="C05"):
+    """놓침 → 새 카드 → 맞힘 → 사흘 뒤 다시 확인 카드(S1)까지."""
+    coach.handle(_one("Q1", DAY1, "모름", cid=cid))
+    coach.ledger.data["bundle"] = []
+    coach.handle(_card("card_next", "N1", DAY1, f"Q1_{cid}", want="easier"))
+    coach.handle(_card("card_answer", "A1", DAY1, f"N1_{cid}", choice=1))
+    return coach.handle({"event_id": "S1", "type": "study_start", "at": DAY4, "payload": {}})
+
+
+def test_unanswered_recheck_card_is_not_sent_again():
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d))
+        try:
+            assert _solve_until_recheck(coach)["concept"] == "C05"
+            o = coach.handle({"event_id": "S2", "type": "study_start", "at": "2026-11-28T14:00:00+09:00", "payload": {}})
+            assert o["decision"] == "act" and o["concept"] != "C05", o  # 다른 복습을 막지도 않는다
+            o = coach.handle(_card("card_answer", "A2", "2026-11-28T15:00:00+09:00", "S1_C05", choice=1))
+        finally:
+            restore()
+        assert o["approval"]["action"] == "진행표에 '스스로 답함' 쓰기"
+
+
+def test_late_approvals_do_not_undo_newer_facts():
+    """다시 놓친 뒤의 '스스로 답함' 승인, '스스로 답함' 뒤에 온 옛 '설명함' 승인은 쓰지 않는다."""
+    from coach.approvals import decide, requests
+
+    for missed_again in (True, False):
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            coach, restore, _ = _study_coach(run, QueueApprover(run))
+            try:
+                _solve_until_recheck(coach)
+                coach.handle(_card("card_answer", "A2", DAY4, "S1_C05", choice=1))
+                if missed_again:
+                    coach.handle(_one("Q2", "2026-11-28T14:00:00+09:00", "틀림"))
+            finally:
+                restore()
+            coach.save()
+            ids = {r["action"]: r["id"] for r in requests(run) if r["concept_id"] == "C05" and r["event_id"] in ("Q1", "A2")}
+            note = decide(run, ids["진행표에 '스스로 답함' 쓰기"], "approve")
+            decide(run, ids["진행표에 '설명함' 쓰기"], "approve")
+            status = Ledger(load_json(run / "ledger_after.json")).concept("C05")["status"]
+            shown = load_json(run / "progress.json")["C05"]
+            if missed_again:
+                assert "다시 놓쳐" in note and status != "스스로 답함" and not shown.startswith("스스로 답함")
+            else:
+                assert status == "스스로 답함" and shown == "스스로 답함 (2026-11-27, 코치)", shown
+
+
+def test_once_solved_concept_is_reviewed_after_its_card():
+    """'스스로 답함'이던 개념을 다시 놓쳐 받은 카드: 맞히면 다시 확인, 틀리면 다음 공부 때 정말 다시 나온다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d))
+        assert coach.ledger.concept("C07")["status"] == "스스로 답함"
+        try:
+            assert _solve_until_recheck(coach, "C07")["concept"] == "C07"
+        finally:
+            restore()
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d))
+        coach.ledger.concept("C07")["mentions"] = 3  # 설명 한도를 채웠어도 카드에서 또 놓친 것은 새 증거
+        try:
+            coach.handle(_one("Q1", DAY1, "모름", cid="C07"))
+            coach.handle(_card("card_answer", "A1", DAY1, "Q1_C07", unknown=True))
+            o = coach.handle({"event_id": "S1", "type": "study_start", "at": DAY4, "payload": {}})
+        finally:
+            restore()
+        assert o["decision"] == "act" and o["concept"] == "C07", o
+
+
+def test_old_card_does_not_reopen_a_confirmed_concept():
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d), lambda *a: ("approve", None))
+        try:
+            _solve_until_recheck(coach)
+            coach.handle(_card("card_answer", "A2", DAY4, "S1_C05", choice=1))
+            coach.handle(_card("card_answer", "A3", DAY4, "Q1_C05", unknown=False, text="") | {"event_id": "A3"})
+            import coach.pipeline as pl
+            from coach.judge import Grade
+            original, pl.grade_essay = pl.grade_essay, lambda *a: (
+                Grade(result="맞음", good="", missing="", quote="가짜 대답은 HTTPS 첫인사에서 들통난다."), {"cost_usd": 0})
+            try:
+                assert coach.handle(_card("card_answer", "A4", DAY4, "Q1_C05", text="증명서를 못 내요"))["result"] == "맞음"
+            finally:
+                pl.grade_essay = original
+        finally:
+            restore()
+        c = coach.ledger.concept("C05")
+        assert c["status"] == "스스로 답함" and "recheck_on" not in c
+
+
+def test_asked_card_the_ai_declines_is_kept_for_later():
+    import coach.pipeline as pl
+
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d))
+        try:
+            coach.handle(_one("Q1", DAY1, "모름"))
+            pl.judge = lambda *a: (Decision(action="silent", reason="쓰지 않음", bundle_ids=[]), {"tokens_in": 0})
+            o = coach.handle(_card("card_next", "N1", DAY1, "Q1_C05", want="easier"))
+        finally:
+            restore()
+        assert o["decision"] == "bundle" and o["bundled"] == ["C05"] and not o.get("capped")
+
+
+def test_recheck_works_when_the_old_card_file_is_gone():
+    """장부만 새 실행 폴더로 이어 써도 다시 확인이 나온다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d))
+        try:
+            coach.handle(_one("Q1", DAY1, "모름"))
+            coach.handle(_card("card_next", "N1", DAY1, "Q1_C05", want="easier"))
+            coach.handle(_card("card_answer", "A1", DAY1, "N1_C05", choice=1))
+            for p in (Path(d) / "questions").glob("*.json"):
+                p.unlink()
+            o = coach.handle({"event_id": "S1", "type": "study_start", "at": DAY4, "payload": {}})
+        finally:
+            restore()
+        assert o["decision"] == "act" and o["concept"] == "C05", o
 
 
 if __name__ == "__main__":

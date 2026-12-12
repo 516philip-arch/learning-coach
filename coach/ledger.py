@@ -60,6 +60,8 @@ class Ledger:
         self.data.setdefault("quizzes", {})  # 퀴즈마다 지금 쓰는 판과 지금까지 본 판 (quiz_log.py)
         self.data.setdefault("quiz_alias", {})  # 정정·중복으로 온 사건 번호 → 원래 퀴즈 번호
         self.data.setdefault("corrected", [])  # 정정되어 이력에서 뺀, 고치기 전 값
+        self.data.setdefault("answers", [])  # 카드에 낸 답과 채점 (answers.py)
+        self.data.setdefault("card_next", {})  # 카드 뒤에 고른 것: 더 쉬운 말로 / 다른 예로 / 넘어가기
         self.data.setdefault("cards", [])  # 퀴즈 때문에 나간 카드와 그 근거 퀴즈 (정정이 오면 거두려고)
 
     # ---- 읽기 ----
@@ -117,6 +119,9 @@ class Ledger:
                 concept["mentions_before_reset"] = concept["mentions"]
                 concept["mentions_reset_by"] = quiz
                 concept["mentions"] = 0
+        if item["result"] in MISS and not newer:  # 또 놓침 → 카드를 맞혀서 잡아 둔 다시 확인은 없던 일로
+            for key in ("recheck_on", "recheck_card", "confirmed_on", "solved_on"):
+                concept.pop(key, None)
         concept["history"].insert(len(concept["history"]) - len(newer), entry)
         return concept
 
@@ -130,11 +135,15 @@ class Ledger:
         self.data["daily"].setdefault(day, {}).setdefault("questions", 0)
         self.data["daily"][day]["questions"] += 1
 
-    def record_explanation(self, cid: str, day: str, style: str, about: str | None = None) -> None:
-        """about = 그날 카드가 다룬 이야기. 빠진 고리가 둘일 때 다음 카드가 남은 쪽을 고르게 한다."""
+    def record_explanation(self, cid: str, day: str, style: str, about: str | None = None,
+                           card: str | None = None, asked: bool = False) -> None:
+        """about = 그날 카드가 다룬 이야기. 빠진 고리가 둘일 때 다음 카드가 남은 쪽을 고르게 한다.
+        card = 그 카드 이름 (답이 돌아오면 이 설명이 통했는지 적는다). asked = 학습자가 부탁한 설명."""
         c = self.concept(cid)
-        c["explanations"].append({"date": day, "style": style, "by": "코치", **({"about": about} if about else {})})
-        c["mentions"] += 1
+        c["explanations"].append({"date": day, "style": style, "by": "코치", **({"about": about} if about else {}),
+                                  **({"card": card} if card else {})})
+        if not asked:  # 한도는 코치가 먼저 말을 거는 횟수다. 부탁받은 설명은 세지 않는다
+            c["mentions"] += 1
 
     def add_to_bundle(self, cid: str, day: str, reason: str, quiz: str | None = None) -> None:
         if cid not in self.bundle_ids():

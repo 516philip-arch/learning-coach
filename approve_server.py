@@ -1,4 +1,4 @@
-"""코치 승인함: 코치가 진행표를 고치기 전에 묻는 것을 모아 보여 주고, 승인·고쳐서 승인·거절을 받는 작은 화면.
+"""코치 승인함: 복습 카드를 풀고, 코치가 진행표를 고치기 전에 묻는 것에 답하는 작은 화면.
 
 실행: 바탕 화면의 '코치 승인함'을 두 번 누르거나  python approve_server.py
 내 컴퓨터(127.0.0.1)에서만 열리고, 바깥에서는 들어올 수 없다.
@@ -10,6 +10,8 @@ import json
 import re
 import secrets
 import sys
+import threading
+import time
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -20,8 +22,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from coach import picture  # noqa: E402
+from coach import answers, desk, picture  # noqa: E402
 from coach.approvals import decide, finish_abandoned, requests  # noqa: E402
+from coach.card import korean_day  # noqa: E402
+from coach.env import load_env  # noqa: E402
+from coach.ledger import MISS  # noqa: E402
 
 PORT = 8765
 HEALTH = "learning-coach-approvals"
@@ -60,6 +65,8 @@ def after_label(before: str | None, after: str | None) -> str:
         return after or ""
     status, _, month, day = m.groups()
     again = "다시 " if (before or "").strip() == status else ""
+    if status == "스스로 답함":
+        return f"{status} · {int(month)}/{int(day)} 확인"
     return f"{status} · {int(month)}/{int(day)} 코치가 {again}설명"
 
 
@@ -109,8 +116,22 @@ h2 { font-size:18px; margin:32px 0 12px; }
 .why b { display:block; font-size:14px; color:var(--muted); font-weight:600; }
 details.card { border-top:1px solid var(--line); padding-top:10px; margin:12px 0 4px; }
 details.card summary { cursor:pointer; color:var(--accent); font-weight:600; }
-details.card svg { display:block; width:100%; max-width:640px; height:auto; margin:12px 0; }
-details.card ol.cuts { padding-left:24px; } details.card ol.cuts li { margin:6px 0; }
+.study svg, details.card svg { display:block; width:100%; height:auto; margin:12px 0; }
+p, li { text-wrap:pretty; }
+ol.cuts { padding-left:24px; } ol.cuts li { margin:6px 0; }
+.study h4 { scroll-margin-top:16px; font-size:17px; margin:24px 0 8px; }
+.study .q { font-weight:600; margin:0 0 12px; }
+.study details { margin:14px 0; } .study summary { cursor:pointer; color:var(--accent); font-weight:600; }
+.pick { display:flex; gap:10px; align-items:flex-start; border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin:0 0 8px; cursor:pointer; }
+.pick:has(input:checked) { border-color:var(--accent); background:var(--soft); }
+.pick input { margin:5px 0 0; accent-color:var(--accent); flex:none; }
+textarea { font:inherit; width:100%; min-height:110px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; resize:vertical; }
+.result { border-radius:8px; padding:14px 16px; margin:16px 0; background:var(--soft); border:1px solid #b9d8cc; }
+.result.miss { background:#fff8e1; border-color:#ecd58a; }
+.result p { margin:6px 0 0; } .result b.big { font-size:18px; }
+.busy { background:var(--soft); border:1px solid #b9d8cc; border-radius:8px; padding:14px 16px; margin-top:16px; }
+.others { list-style:none; padding:0; margin:0; } .others li { padding:8px 0; border-bottom:1px solid var(--line); }
+.others .state { color:var(--muted); font-size:14px; margin-left:8px; }
 blockquote { margin:10px 0; padding:6px 14px; border-left:3px solid var(--line); color:var(--muted); }
 .actions { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-start; margin-top:16px; }
 .actions form { margin:0; }
@@ -147,13 +168,17 @@ document.querySelectorAll('[data-panel]').forEach(btn => btn.addEventListener('c
   });
   if (open) { target.hidden = false; btn.setAttribute('aria-expanded', 'true'); target.querySelector('input[type=text]').focus(); }
 }));
-const shown = %d;
+const shown = %d, busy = %s;
 setInterval(async () => {
   try {
-    const r = await fetch('/count'); const n = (await r.json()).waiting;
-    if (n !== shown) document.getElementById('newbar').style.display = 'block';
+    const r = await fetch('/count'); const now = await r.json();
+    if (busy && !now.busy) { location.href = now.to; return; }
+    if (!busy && now.waiting !== shown) document.getElementById('newbar').style.display = 'block';
   } catch (e) {}
-}, 5000);
+}, busy ? 2000 : 5000);
+// 한 번 누르면 잠근다 (두 번 눌러 같은 답이 두 번 가지 않게)
+document.querySelectorAll('.study form').forEach(f => f.addEventListener('submit', () =>
+  setTimeout(() => document.querySelectorAll('.study button').forEach(b => b.disabled = true))));
 """
 
 
@@ -165,15 +190,89 @@ def render_explanation(req: dict) -> str:
     return drawn + (f'<ol class="cuts">{cuts}</ol>' if cuts else "") + f'<p>{esc(req.get("explanation"))}</p>'
 
 
+RESULT_WORDS = {"맞음": "맞았어요", "반": "반은 맞았어요", "틀림": "아쉽게 틀렸어요", "모름": "괜찮아요, 같이 다시 봐요"}
+
+
+def render_result(q: dict) -> str:
+    """채점 결과와 정답. 답한 뒤에만 보인다."""
+    a = q["_answer"]
+    miss = a["result"] in MISS
+    lines = [f'<b class="big">{RESULT_WORDS[a["result"]]}</b>', f'<p>내 답: {esc(a["said"])}</p>']
+    lines += [f"<p>{esc(a[k])}</p>" for k in ("good", "missing") if a.get(k)]
+    if miss or not q["choices"]:
+        lines.append(f'<p><b>{"정답" if q["choices"] else "모범 답"}:</b> {esc(q["answer"])}</p>')
+    if not miss:
+        if q["kind"] == answers.RECHECK:
+            lines.append("<p>설명 없이도 떠올렸어요. 진행표에 '스스로 답함'으로 적을지 아래에서 골라 주세요.</p>")
+        elif q["_recheck_on"]:
+            lines.append(f'<p>{korean_day(q["_recheck_on"])}부터, 공부를 시작할 때 설명 없이 한 번 더 물어볼게요.</p>')
+    elif q["_next"] == "skip":
+        lines.append("<p>다음 공부를 시작할 때 다른 방식으로 다시 볼게요.</p>")
+    return f'<div class="result{" miss" if miss else ""}" role="status">{"".join(lines)}</div>'
+
+
+def render_study(q: dict, run: str, token: str, busy: bool, draft: str = "") -> str:
+    """복습 카드 한 장: 설명 → 문제 → 답 적기 → 채점과 다음에 할 것. 다시 확인 카드는 문제가 먼저다."""
+    hidden = (f'<input type="hidden" name="token" value="{esc(token)}"><input type="hidden" name="run" value="{esc(run)}">'
+              f'<input type="hidden" name="card" value="{esc(q["card"])}">')
+    again, done = q["kind"] == answers.RECHECK, q["_answer"]
+    quote = f'<blockquote>{esc((q.get("quote") or "").replace("**", ""))}<br><small>교재 {esc(q["quote_file"])}</small></blockquote>'
+    explain = render_explanation(q) + quote
+    if again:
+        head, why = "다시 확인", f'{korean_day(q["solved_on"])}에 맞힌 내용이에요. 설명 없이 먼저 풀어 보세요.'
+        explain = f'<details><summary>설명 보기</summary><h4>{esc(q["title"])}</h4>{explain}</details>' if done else ""
+    else:
+        head, why = q["title"] or q["concept_name"], f"'{q['asked']}'를 골라서 새로 썼어요." if q["asked"] else q["why"]
+    if done:
+        answer = render_result(q)
+    else:
+        field = "".join(f'<label class="pick"><input type="radio" name="choice" value="{n}" required><span>{esc(c)}</span></label>'
+                        for n, c in enumerate(q["choices"], 1)) or (
+            '<textarea name="text" aria-label="내 답" placeholder="짧게 내 말로 적어도 돼요" maxlength="2000" required>' + esc(draft) + "</textarea>")
+        answer = (f'<form method="post" action="/answer">{hidden}{field}<div class="actions">'
+                  '<button class="primary" type="submit">답 내기</button>'
+                  '<button type="submit" name="unknown" value="1" formnovalidate>모르겠어요</button></div></form>')
+    after = ""
+    if not q["_next"] and (done["result"] in MISS if done else not again):
+        # 맞혔으면 더 할 것이 없다. 답하기 전에도 설명이 어려우면 바로 부탁할 수 있다 (넘어가기는 답한 뒤에만)
+        picks = [(k, v) for k, v in answers.NEXT.items() if done or k != "skip"]
+        after = (f'<h4>{"다음에 할 것" if done else "설명이 잘 안 와닿나요?"}</h4><form method="post" action="/next">{hidden}<div class="actions">'
+                 + "".join(f'<button type="submit" name="want" value="{k}">{v}</button>' for k, v in picks) + "</div></form>")
+    if busy:
+        after = '<div class="busy" role="status">코치가 교재를 읽고 쓰는 중이에요. 1분쯤 걸리고, 끝나면 화면이 저절로 바뀌어요.</div>'
+        answer = answer if done else ""
+    question = f'<h4 id="answer">문제</h4><p class="q">{esc(q["question"])}</p>'
+    body = question + answer + explain if again else explain + question + answer
+    return (f'<article class="item study"><p class="meta">{esc(why)}</p><h3>{esc(head)}</h3>{body}{after}</article>')
+
+
+def render_cards(runs_dir: Path, token: str, pick: str, busy: bool, drafts: dict) -> str:
+    """오늘의 카드: 가장 최근 실행의 마지막 카드 한 장과, 그 밖의 카드 목록."""
+    run = desk.latest_run(runs_dir)
+    cards = desk.cards(run) if run else []
+    if not cards:
+        return ""
+    now = next((q for q in cards if q["card"] == pick), cards[0])
+    rows = "".join(
+        f'<li><a href="/?card={urllib.parse.quote(q["card"])}">{esc("다시 확인: " if q["kind"] == answers.RECHECK else "")}'
+        f'{esc(q["concept_name"] if q["kind"] == answers.RECHECK else q["title"] or q["concept_name"])}</a>'
+        f'<span class="state">{esc(q["_answer"]["result"] if q["_answer"] else "아직 안 풀었어요")}</span></li>'
+        for q in cards if q is not now)
+    others = f'<details><summary>다른 카드 {len(cards) - 1}장</summary><ul class="others">{rows}</ul></details>' if rows else ""
+    return f"<h2>복습 카드</h2>{render_study(now, run.name, token, busy, drafts.get(now['card'], ''))}{others}"
+
+
 def render_item(req: dict, token: str) -> str:
     hidden = (f'<input type="hidden" name="token" value="{esc(token)}">'
               f'<input type="hidden" name="run" value="{esc(req["_run_dir"].name)}">'
               f'<input type="hidden" name="id" value="{esc(req["id"])}">')
     rid = esc(req["id"])
     choices = "".join(f"<li>{esc(c)}</li>" for c in req.get("choices") or [])
-    quote = (f'<blockquote>{esc(req["quote"])}<br><small>— 교재 {esc(req.get("quote_file"))}</small></blockquote>'
+    quote = (f'<blockquote>{esc((req.get("quote") or "").replace("**", ""))}<br><small>— 교재 {esc(req.get("quote_file"))}</small></blockquote>'
              if req.get("quote") else "")
     card = f"""
+      <details class="card"><summary>어떤 문제였는지 보기</summary>
+        <p>{esc(req.get("question"))}</p><p><b>내 답:</b> {esc(req["said"])}</p></details>""" if "said" in req else f"""
       <details class="card"><summary>코치가 낸 복습 카드 보기</summary>
         <p><b>설명 방식:</b> {esc(req.get("style"))}</p>
         {f"<p><b>{esc(req['title'])}</b></p>" if req.get("title") else ""}
@@ -186,14 +285,14 @@ def render_item(req: dict, token: str) -> str:
     check = '<p class="check">읽은 자료에 코치에게 몰래 시키는 글은 없었어요</p>' if checked else ""
     return f"""
     <article class="item">
-      <p class="meta">{nice_day(req.get("day"))} 공부 · 사건 {esc(req["event_id"])}</p>
+      <p class="meta">{nice_day(req.get("day"))} 공부{"" if "said" in req else " · 사건 " + esc(req["event_id"])}</p>
       <h3>{esc(req["concept_id"])} {esc(req.get("concept_name"))}</h3>
       <div class="change">
         <span class="label">진행표에 이렇게 적을까요?</span>
         <span class="pill">{esc(req.get("before"))}</span><span aria-hidden="true">→</span>
         <span class="pill after">{esc(after_label(req.get("before"), req.get("after")))}</span>
       </div>
-      <p class="why"><b>코치가 이 개념을 고른 이유</b>{esc(reason)}</p>
+      <p class="why"><b>{"이렇게 적으려는 이유" if "said" in req else "코치가 이 개념을 고른 이유"}</b>{esc(reason)}</p>
       {check}
       {card}
       <div class="actions">
@@ -211,14 +310,14 @@ def render_item(req: dict, token: str) -> str:
       <div class="panel" id="x-{rid}" hidden>
         <form method="post" action="/decide">{hidden}<input type="hidden" name="verdict" value="reject">
           <label for="r-{rid}">이유 (안 적어도 돼요)</label>
-          <input type="text" id="r-{rid}" name="reason" placeholder="예: 서술 문제를 아직 안 풀었어요">
+          <input type="text" id="r-{rid}" name="reason" placeholder="예: {"아직 자신이 없어요" if "said" in req else "서술 문제를 아직 안 풀었어요"}">
           <div class="row"><button class="danger" type="submit">거절하기</button></div>
         </form></div>
       <p class="note">답하지 않으면 진행표에 쓰지 않아요. 고른 것은 기록에 남아요.</p>
     </article>"""
 
 
-def render_page(runs_dir: Path, token: str, flash: str = "", error: bool = False) -> str:
+def render_page(runs_dir: Path, token: str, flash: str = "", error: bool = False, pick: str = "", busy: bool = False, drafts: dict | None = None) -> str:
     waiting, done = collect(runs_dir)
     items = "".join(render_item(r, token) for r in waiting) or (
         '<div class="empty">지금 기다리는 승인이 없어요. 코치가 물을 것이 생기면 여기에 나타나요.</div>')
@@ -235,17 +334,46 @@ def render_page(runs_dir: Path, token: str, flash: str = "", error: bool = False
 <title>코치 승인함</title><style>{CSS}</style></head>
 <body><main>
   <h1>코치 승인함</h1>
-  <p class="lead">학습 코치가 내 진행표를 고치기 전에 여기서 물어봐요.</p>
+  <p class="lead">복습 카드를 풀고, 코치가 내 진행표를 고쳐도 되는지 여기서 골라요.</p>
   {flash_html}
   <div class="newbar" id="newbar">새 요청이 왔어요. <a href="/">새로 보기</a></div>
+  {render_cards(runs_dir, token, pick, busy, drafts or {})}
   <h2>기다리는 승인 ({len(waiting)})</h2>
   {items}
   {history}
-</main><script>{POLL_JS % len(waiting)}</script></body></html>"""
+</main><script>{POLL_JS % (len(waiting), json.dumps(busy))}</script></body></html>"""
 
 
 # ---------------------------------------------------------------- 서버
 def make_handler(runs_dir: Path, token: str, port: int):
+    working, notice = threading.Event(), []  # AI가 뒤에서 쓰는 중인가 / 끝나고 보여 줄 말 (글, 오류인가)
+    one_at_a_time = threading.Lock()
+    done_at = ["/"]  # 뒤에서 하던 일이 끝나면 보여 줄 곳
+    drafts: dict[str, str] = {}  # 채점에 실패하면 다시 쓰지 않게, 낸 글을 카드별로 잠깐 들고 있는다
+
+    def send(run_dir: Path, kind: str, card: str, payload: dict) -> str:
+        out = desk.send(run_dir, kind, card, payload)
+        if kind == "card_next" and payload["want"] != "skip" and not out.get("card"):
+            why = ("오늘 더 만들 수 있는 카드를 다 썼어요." if out.get("capped") else
+                   "새 카드가 검사를 통과하지 못해 내지 않았어요." if out.get("verify_failed") else "코치가 이번에는 새 카드를 쓰지 않았어요.")
+            return why + " 다음 공부를 시작할 때 다시 볼게요."
+        return ""
+
+    def in_background(run_dir: Path, kind: str, card: str, payload: dict) -> None:
+        # 때를 붙여 주소가 늘 달라지게 한다 (주소가 같으면 브라우저가 새로 읽지 않는다)
+        here = "/?" + urllib.parse.urlencode({"card": card, "t": time.time_ns()})
+        try:
+            msg = send(run_dir, kind, card, payload)
+            if msg:
+                notice.append((msg, False))
+            done_at[0] = f"{here}#answer" if kind == "card_answer" else here if msg else "/"  # 새 카드는 맨 위에 나온다
+            drafts.pop(card, None)
+        except Exception as e:  # noqa: BLE001  뒤에서 난 오류도 화면에 알린다
+            done_at[0] = here
+            notice.append((str(e) if isinstance(e, ValueError) else f"처리하지 못했어요: {type(e).__name__}", True))
+        finally:
+            working.clear()
+
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -273,17 +401,20 @@ def make_handler(runs_dir: Path, token: str, port: int):
                 return self._send(200, HEALTH, "text/plain; charset=utf-8")
             if url.path == "/count":
                 waiting, _ = collect(runs_dir)
-                return self._send(200, json.dumps({"waiting": len(waiting)}), "application/json")
+                return self._send(200, json.dumps({"waiting": len(waiting), "busy": working.is_set(), "to": done_at[0]}), "application/json")
             if url.path != "/":
                 return self._send(404, "없는 페이지", "text/plain; charset=utf-8")
             q = urllib.parse.parse_qs(url.query)
-            self._send(200, render_page(runs_dir, token, q.get("msg", [""])[0], "err" in q))
+            msg, err = q.get("msg", [""])[0], "err" in q
+            if notice and not working.is_set():
+                msg, err = notice.pop(0)
+            self._send(200, render_page(runs_dir, token, msg, err, q.get("card", [""])[0], working.is_set(), drafts))
 
         def do_POST(self):
-            if not self._host_ok() or self.path != "/decide":
+            if not self._host_ok() or self.path not in ("/decide", "/answer", "/next"):
                 return self._send(403, "forbidden", "text/plain; charset=utf-8")
             try:
-                length = max(0, min(int(self.headers.get("Content-Length") or 0), 20_000))
+                length = max(0, min(int(self.headers.get("Content-Length") or 0), 40_000))
             except ValueError:
                 return self._send(400, "bad request", "text/plain; charset=utf-8")
             form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", errors="replace"))
@@ -295,16 +426,43 @@ def make_handler(runs_dir: Path, token: str, port: int):
             try:
                 if run_dir.parent != runs_dir.resolve() or not run_dir.is_dir():
                     raise ValueError("없는 실행 폴더")
+                if self.path != "/decide":
+                    return self._study(run_dir, get)
                 note = decide(run_dir, get("id"), get("verdict"), get("reason"), get("text"))
                 label = VERDICT_LABEL[get("verdict")]
                 msg = note if note.startswith(("거절", "진행표")) else f"{label} — {note}"
                 err = False
             except (ValueError, TimeoutError) as e:
                 msg, err = f"처리하지 못했어요: {e}", True
-            qs = urllib.parse.urlencode({"msg": msg, **({"err": "1"} if err else {})})
+            self._go(msg=msg, **({"err": "1"} if err else {}))
+
+        def _go(self, at: str = "", **query) -> None:
             self.send_response(303)
-            self.send_header("Location", f"/?{qs}")
+            self.send_header("Location", f"/?{urllib.parse.urlencode(query)}{'#' + at if at else ''}")
             self.end_headers()
+
+        def _study(self, run_dir: Path, get) -> None:
+            """카드 답과 고른 것. 코드로 끝나는 일은 바로, AI가 읽고 쓰는 일은 뒤에서 한다."""
+            card = get("card")
+            if self.path == "/next":
+                kind, payload = "card_next", {"want": get("want")}
+            elif get("unknown"):
+                kind, payload = "card_answer", {"unknown": True}
+            else:
+                kind, payload = "card_answer", ({"choice": int(get("choice"))} if get("choice").isdecimal() else {"text": get("text")})
+            with one_at_a_time:
+                if working.is_set():
+                    raise ValueError("코치가 지금 쓰는 중이에요. 끝나면 다시 눌러 주세요")
+                if desk.needs_ai(run_dir, kind, card, payload):
+                    working.set()
+                    if payload.get("text"):
+                        drafts[card] = payload["text"][:2000]
+                    threading.Thread(target=in_background, args=(run_dir, kind, card, payload), daemon=True).start()
+                    msg = ""
+                else:
+                    msg = send(run_dir, kind, card, payload)
+            # 알릴 말이 있으면 맨 위에, 없으면 채점 결과가 보이는 자리로
+            self._go(card=card, **({"msg": msg} if msg else {"at": "answer"}))
 
     return Handler
 
@@ -324,6 +482,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않기")
     args = ap.parse_args()
+    load_env()  # 서술 답을 채점하거나 새 카드를 쓸 때 AI 키가 필요하다
     url = f"http://127.0.0.1:{args.port}/"
 
     if already_running(args.port):
