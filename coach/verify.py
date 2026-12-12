@@ -28,6 +28,60 @@ def _book_lines(book: str) -> list[str]:
     return lines
 
 
+# 문장이 끝나는 자리: 마침표·물음표·느낌표 + 닫는 따옴표·괄호 + 각주 표시([^3])
+_END = re.compile(r"[.!?][\"'”’)\]]*(?:\s*\[\^?\w+\])*\s*$")
+
+
+def whole_sentence(quote: str, book: str) -> bool:
+    """근거가 문장 처음에서 시작해 문장 끝에서 끝나는가 (뒤를 잘라 '않습니다'가 빠지면 뜻이 뒤집힌다)."""
+    q = _plain(quote).strip("\"'“”‘’ ")
+    for line in _book_lines(book):
+        at = line.find(q)
+        while q and at >= 0:
+            before, after = line[:at].strip(" \"'“‘("), line[at + len(q):].strip("\"'”’) ")
+            if (not before or _END.search(before)) and (not after or _END.search(q) or after[0] in ".!?"):
+                return True
+            at = line.find(q, at + 1)
+    return False
+
+
+# 설명 방식 이름에서 뜻을 바꾸지 않는 말. "정의 설명(다시)"은 "정의 설명"과 같은 방식이다
+_STYLE_FILLER = re.compile(r"다시|한\s*번\s*더|새로운|새로|또\s*다른")
+
+
+def style_key(style: str) -> str:
+    """설명 방식의 이름만 남긴다: 괄호 속 풀이·꾸미는 말·띄어쓰기를 뺀다."""
+    bare = re.sub(r"\([^()]*\)|（[^（）]*）", "", style)
+    return re.sub(r"[\W_]+", "", _STYLE_FILLER.sub("", bare)) or re.sub(r"[\W_]+", "", style)
+
+
+def _bare_choice(text: str) -> str:
+    """보기 앞의 번호(1. / 2) / ③)와 끝 마침표를 뺀 글. 소수(1.5초)의 앞자리나 코드 기호(>, *)는 떼지 않는다."""
+    text = re.sub(r"\*\*(.+?)\*\*|`([^`]+)`", lambda m: m.group(1) or m.group(2), text)  # 짝이 맞는 꾸밈만
+    text = re.sub(r"\s+", " ", text).strip()
+    bare = re.sub(r"^(?:\d+\s*(?:\.(?!\d)|\))|[①-⑨])\s*", "", text).rstrip(".")
+    return bare or text  # 번호나 점뿐인 보기("3.")는 그것이 곧 보기 글
+
+
+def matching_choice(answer: str, choices: list[str]) -> str | None:
+    """정답이 가리키는 보기를 찾는다. 보기 글 그대로이거나 '2번'처럼 번호여도 된다."""
+    for c in choices:
+        if _bare_choice(answer) == _bare_choice(c):
+            return c
+    m = re.fullmatch(r"\s*(\d+)\s*번?\s*", answer)
+    if m and 1 <= int(m.group(1)) <= len(choices):
+        return choices[int(m.group(1)) - 1]
+    return None
+
+
+def tidy(decision: Decision, concept: dict) -> None:
+    """검증을 통과한 카드의 출처와 정답을 코드가 확인한 값으로 맞춘다 (AI가 파일 이름을 잘못 적어도 카드는 맞게)."""
+    if concept["textbook"]:
+        decision.quote_file = Path(concept["textbook"]).name
+    if decision.choices and decision.answer:
+        decision.answer = matching_choice(decision.answer, decision.choices) or decision.answer
+
+
 def quote_in_book(quote: str, book: str) -> bool:
     """근거가 충분히 길고, 교재의 한 줄 안에 글자 그대로 있는가."""
     q = _plain(quote).strip("\"'“”‘’ ")
@@ -53,17 +107,27 @@ def check(decision: Decision, ledger: Ledger, candidates: list[dict], textbook_d
         book = (textbook_dir / Path(concept["textbook"]).name).read_text(encoding="utf-8")
         if not quote_in_book(decision.quote, book):
             problems.append(f"근거 문장이 교재 한 줄 안에 그대로 없거나 너무 짧음: {decision.quote!r}")
+        elif not whole_sentence(decision.quote, book):
+            problems.append(f"근거가 문장 중간에서 잘림: {decision.quote!r}")
 
     # 2. 설명 방식이 지난번과 다른가
-    past = {e["style"] for e in concept["explanations"]}
-    if not decision.style:
+    past = {style_key(e["style"]) for e in concept["explanations"]}
+    if not (decision.style or "").strip():
         problems.append("설명 방식이 비어 있음")
-    elif decision.style in past:
+    elif style_key(decision.style) in past:
         problems.append(f"지난번과 같은 설명 방식: {decision.style}")
 
-    # 3. 문제 형식이 정한 대로인가
-    if not decision.question:
-        problems.append("문제가 비어 있음")
+    # 3. 카드에 빈 곳이 없고, 문제 형식이 정한 대로인가
+    for value, name in [(decision.explanation, "설명"), (decision.question, "문제"), (decision.answer, "정답")]:
+        if not (value or "").strip():
+            problems.append(f"{name}이 비어 있음" if name != "문제" else "문제가 비어 있음")
+    if decision.choices:
+        if any(not _bare_choice(c) for c in decision.choices):
+            problems.append("빈 보기가 있음")
+        if len({_bare_choice(c) for c in decision.choices}) < len(decision.choices):
+            problems.append("같은 보기가 두 번 나옴")
+        if (decision.answer or "").strip() and matching_choice(decision.answer, decision.choices) is None:
+            problems.append(f"정답이 보기에 없음: {decision.answer!r}")
     if cand["format"] == "객관식" and len(decision.choices) < 3:
         problems.append(f"객관식인데 보기가 {len(decision.choices)}개")
     if cand["format"] == SHORT_CHOICE and not 2 <= len(decision.choices) <= 3:

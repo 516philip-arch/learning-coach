@@ -85,16 +85,30 @@ def gate_reason(o: dict) -> str:
         return "처리 실패"
     if "이미 처리한 사건" in notes:
         return "같은 사건이 두 번 옴 → 기록만"
+    if "사건 번호만 다르고" in notes:
+        return "번호만 다른 같은 퀴즈 결과 → 기록만"
+    if "이미 반영한 결과와 같은 정정" in notes:
+        return "이미 반영한 정정이 또 옴 → 기록만"
+    if "더 나중에 고친 결과가 이미" in notes:
+        return "더 나중에 고친 결과가 이미 있음 → 기록만"
+    if "고치기 전 결과는 기록만" in notes:
+        return "고치기 전 결과가 뒤늦게 옴 → 기록만"
     if o["type"] == "chat_update":
         return "대화 기록 → 헷갈림 신호만 장부에 적음"
     if o["type"] == "profile_update":
         return "목표 바뀜 → 기록만"
+    if "지난 날짜의 결과가 늦게 옴" in notes:
+        return "지난 날짜의 결과가 늦게 옴 → 다음 공부 시작 때로 미룸"
     if "한도" in notes:
         return "오늘 문제 한도를 이미 씀 → 묶음으로 미룸"
     if "묶음이 없음" in notes:
         return "미뤄 둔 묶음이 없음 → 침묵"
     if "스스로 답함" in whys:
         return "해결된 개념(스스로 답함) → 침묵"
+    if "고친 점:" in notes:
+        return "정정 → 새로 놓친 개념이 없어 이력만 고침"
+    if "더 나중에 본 퀴즈 결과가 이미 있음" in whys:
+        return "지난 결과가 늦게 옴 → 이력만 제자리에 더함"
     if verdicts and all(v == "record_only" for v in verdicts):
         return "다 맞혔거나 장부에 없던 개념 → 이력만"
     if "3번" in whys:
@@ -151,7 +165,7 @@ def safe_sum(xs: list) -> float | None:
 
 
 def days_covered(rows: list[dict]) -> int:
-    days = sorted({datetime.fromisoformat(o["at"]).date() for o in rows})
+    days = sorted({datetime.fromisoformat(o["at"]).date() for o in rows if o.get("at")})
     return (days[-1] - days[0]).days + 1 if days else 0
 
 

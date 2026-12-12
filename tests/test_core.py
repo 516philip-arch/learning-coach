@@ -260,8 +260,8 @@ def test_unknown_essay_asks_with_few_choices():
     assert question_format({"format": "서술", "result": "반"}, 1) == "객관식"
     ledger = Ledger(load_json(EX / "ledger.json"))
     cands = [{"concept_id": "C05", "format": SHORT_CHOICE}]
-    base = dict(action="act", concept_id="C05", reason="r", style="새 방식", question="q", answer="가",
-                quote="가짜 대답은 HTTPS 첫인사에서 들통난다.")
+    base = dict(action="act", concept_id="C05", reason="r", style="새 방식", explanation="설명", question="q",
+                answer="가", quote="가짜 대답은 HTTPS 첫인사에서 들통난다.")
     assert check(Decision(**base, choices=["가", "나", "다"]), ledger, cands, EX / "textbook") == []
     assert check(Decision(**base, choices=["가", "나", "다", "라"]), ledger, cands, EX / "textbook")
 
@@ -545,6 +545,501 @@ def test_card_shows_textbook_file_name_only():
         d = Decision(action="act", concept_id="C15", reason="r", style="s", explanation="e",
                      quote="q", quote_file=given, question="?", answer="a")
         assert "교재 `C15_slow_hash.md`" in render(d, concept, "서술", event), given
+
+
+def _judged_coach(out_dir: Path, seen: list | None = None, approver=None, **change):
+    """AI 대신, 첫 후보로 올바른 카드를 만드는 가짜 판단을 쓰는 코치. change 로 카드의 일부를 망가뜨릴 수 있다."""
+    import coach.pipeline as pl
+    from coach.verify import _book_lines
+
+    def fake(ledger, profile, event, situation, candidates, textbook_dir):
+        if seen is not None:
+            seen.append((event["event_id"], [c["concept_id"] for c in candidates]))
+        first = candidates[0]
+        book = textbook_dir / Path(ledger.concept(first["concept_id"])["textbook"]).name
+        quote = next(x for x in _book_lines(book.read_text(encoding="utf-8")) if len(x) >= 15 and x.endswith("."))
+        n = {"서술": 0, "객관식": 4}.get(first["format"], 3)
+        card = dict(action="act", concept_id=first["concept_id"], reason="이유", style="시험 방식", explanation="설명",
+                    quote=quote, quote_file=book.name, question="문제", choices=["가", "나", "다", "라"][:n], answer="가",
+                    bundle_ids=[c["concept_id"] for c in candidates[1:]])
+        return Decision(**{**card, **change}), {"tokens_in": 0}
+
+    original, pl.judge = pl.judge, fake
+    coach = Coach(load_json(EX / "profile.json"), Ledger(load_json(EX / "ledger.json")), EX / "textbook", out_dir,
+                  approver or (lambda *a: ("pending", None)), use_ai=True)
+    return coach, lambda: setattr(pl, "judge", original)
+
+
+def _one(eid: str, at: str, result, cid="C05", corrects=None, **item) -> dict:
+    ev = _quiz(eid, at, [{"no": 1, "concept_id": cid, "format": "객관식", "result": result, **item}])
+    if corrects:
+        ev["payload"]["corrects"] = corrects
+    return ev
+
+
+def _results(coach, cid="C05") -> list[tuple]:
+    return [(h["quiz"], h["result"]) for h in coach.ledger.concept(cid)["history"]]
+
+
+AT = "2026-11-25T10:00:00+09:00"
+LATER = "2026-11-25T11:00:00+09:00"
+
+
+def test_correction_replaces_old_result():
+    """정정(같은 번호로 다시 보냄 / 새 번호 + corrects): 이력에는 고친 값만 남고, 카드를 새로 내지 않는다."""
+    for fixed in (_one("F1", AT, "맞음"), _one("F2", LATER, "맞음", corrects="F1")):
+        with tempfile.TemporaryDirectory() as d:
+            seen = []
+            coach, restore = _judged_coach(Path(d), seen)
+            try:
+                mentions = coach.ledger.concept("C05")["mentions"]
+                assert coach.handle(_one("F1", AT, "반"))["decision"] == "act"
+                o = coach.handle(fixed)
+                assert o["decision"] == "record_only" and len(seen) == 1, o
+                assert _results(coach) == [("Q-1104", "반"), ("F1", "맞음")]
+                old = coach.ledger.data["corrected"]
+                assert [(x["quiz"], x["result"], x["corrected_by"]) for x in old] == [("F1", "반", fixed["event_id"])]
+                assert coach.ledger.concept("C05")["mentions"] == mentions + 1  # 다시 세기는 취소, 준 설명 1번은 셈
+                assert (Path(d) / "cards" / "F1_C05.md").read_text(encoding="utf-8").startswith("> **이 카드는 풀지")
+                # 고치기 전 결과가 한 번 더 와도 되돌아가지 않는다
+                again = coach.handle(_one("F1", AT, "반"))
+                assert again["decision"] == "record_only" and _results(coach)[-1] == ("F1", "맞음"), again
+            finally:
+                restore()
+
+
+def test_old_double_save_after_correction_is_ignored():
+    """새 번호로 고친 뒤에, 고치기 전 결과가 더 늦은 시각으로 두 번 저장돼 와도 정정이 풀리지 않는다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d))
+        try:
+            coach.handle(_one("F1", AT, "반"))
+            coach.handle(_one("F2", LATER, "맞음", corrects="F1"))
+            coach.handle(_one("F1", "2026-11-25T11:02:00+09:00", "반"))
+            assert _results(coach)[-1] == ("F1", "맞음")
+            coach.handle(_one("F3", "2026-11-25T12:00:00+09:00", "틀림", corrects="F2"))  # 정정을 다시 정정
+            assert _results(coach) == [("Q-1104", "반"), ("F1", "틀림")]
+        finally:
+            restore()
+
+
+def test_correction_to_miss_steps_in():
+    """맞음 → 틀림으로 고쳐지면 새로 놓친 것이니 끼어든다. 고치지 않은 문항은 다시 묻지 않는다."""
+    with tempfile.TemporaryDirectory() as d:
+        seen = []
+        coach, restore = _judged_coach(Path(d), seen)
+        try:
+            items = [{"no": 1, "concept_id": "C05", "format": "객관식", "result": "맞음"},
+                     {"no": 2, "concept_id": "C12", "format": "객관식", "result": "맞음"}]
+            assert coach.handle(_quiz("F1", AT, items))["decision"] == "record_only"
+            fixed = json.loads(json.dumps(items))
+            fixed[0]["result"] = "틀림"
+            o = coach.handle(_quiz("F1", LATER, fixed))
+            assert o["decision"] == "act" and o["concept"] == "C05" and o["format"] == "서술", o
+            assert seen == [("F1", ["C05"])] and len(_results(coach, "C12")) == 2
+        finally:
+            restore()
+
+
+def test_correction_moves_item_to_other_concept():
+    """문항의 개념이 바뀌면 예전 개념의 이력·묶음에서 빠지고, 그 문항에 붙은 '헷갈림' 신호도 옮겨 간다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d))
+        try:
+            coach.handle(_chat("CH", AT, "7. 잘 모르겠습니다."))
+            first = [{"no": 1, "concept_id": "C05", "format": "객관식", "result": "모름"},
+                     {"no": 7, "concept_id": "C12", "format": "객관식", "result": "반"}]
+            assert coach.handle(_quiz("F1", AT, first))["bundled"] == ["C12"]
+            fixed = [first[0], {**first[1], "concept_id": "C04"}]
+            coach.handle(_quiz("F1", LATER, fixed))
+            assert "F1" not in [q for q, _ in _results(coach, "C12")] and _results(coach, "C04")[-1] == ("F1", "반")
+            assert coach.ledger.bundle_ids() == ["C04"]
+            assert [s["concept_id"] for s in coach.ledger.data["signals"]] == ["C04"]
+        finally:
+            restore()
+
+
+def test_correction_withdraws_waiting_approval():
+    """정정으로 근거가 사라지면 답을 기다리던 승인 요청을 거둔다. 이미 내린 결정은 그대로 둔다."""
+    from coach.approvals import QueueApprover, decide, requests
+
+    for decided in (False, True):
+        with tempfile.TemporaryDirectory() as d:
+            coach, restore = _judged_coach(Path(d), approver=QueueApprover(Path(d)))
+            try:
+                before = coach.progress["C05"]
+                coach.handle(_one("F1", AT, "반"))
+                if decided:
+                    decide(Path(d), requests(Path(d))[0]["id"], "approve")
+                coach.handle(_one("F2", LATER, "맞음", corrects="F1"))
+                assert len(requests(Path(d))) == (1 if decided else 0)
+                assert (coach.progress["C05"] == before) == (not decided)
+            finally:
+                restore()
+                coach.approver.close()
+
+
+def test_correction_arrives_before_original():
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d))
+        try:
+            coach.handle(_one("F2", LATER, "맞음", corrects="F1"))
+            for at in (AT, "2026-11-25T11:30:00+09:00"):
+                o = coach.handle(_one("F1", at, "반"))
+                assert o["decision"] == "record_only", o
+            assert _results(coach) == [("Q-1104", "반"), ("F1", "맞음")]
+        finally:
+            restore()
+
+
+def test_same_quiz_with_new_number_counts_once():
+    """번호만 다르고 같은 때 온 같은 결과는 중복. 다음 날 같은 퀴즈를 또 틀린 것은 새 결과."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d))
+        try:
+            coach.handle(_one("D1", AT, "모름"))
+            assert coach.handle(_one("D2", "2026-11-25T10:02:00+09:00", "모름"))["decision"] == "record_only"
+            assert coach.ledger.miss_count(coach.ledger.concept("C05")) == 2 and coach.ledger.bundle_ids() == []
+            coach.handle(_one("D3", "2026-11-26T10:00:00+09:00", "모름"))
+            assert coach.ledger.miss_count(coach.ledger.concept("C05")) == 3
+        finally:
+            restore()
+
+
+def test_late_old_result_does_not_interrupt():
+    """늦게 온 지난 결과: 더 나중 결과가 있는 개념은 이력만, 없는 개념은 다음 공부 시작 때로."""
+    with tempfile.TemporaryDirectory() as d:
+        seen = []
+        coach, restore = _judged_coach(Path(d), seen)
+        try:
+            coach.handle(_one("NEW", "2026-11-26T10:00:00+09:00", "맞음"))
+            mentions = coach.ledger.concept("C05")["mentions"]
+            o = coach.handle(_one("OLD", AT, "반"))
+            assert o["decision"] == "record_only" and _results(coach) == [("Q-1104", "반"), ("OLD", "반"), ("NEW", "맞음")]
+            assert coach.ledger.concept("C05")["mentions"] == mentions
+            o = coach.handle(_one("OLD2", "2026-11-25T12:00:00+09:00", "반", cid="C12"))
+            assert o["decision"] == "bundle" and coach.ledger.bundle_ids() == ["C12"] and seen == [], o
+        finally:
+            restore()
+
+
+def test_broken_events_are_held():
+    """모양이 깨진 사건은 멈추지 않고 보류한다. 결과를 못 읽는 문항은 그 문항만 보류하고, 고쳐 보내면 이어서 처리한다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d))
+        try:
+            before = json.dumps(coach.ledger.data, ensure_ascii=False)
+            no_at, no_id = _one("B1", AT, "반"), _one("B2", AT, "반")
+            del no_at["at"], no_id["event_id"]
+            for bad in (no_at, no_id, _quiz("B3", AT, None), _quiz("B4", AT, []), _one("B5", "어제 저녁", "반"), None):
+                o = coach.handle(bad)
+                assert o["decision"] == "error" and o["error"] and "보류" in o["notes"][0], o
+            assert json.dumps(coach.ledger.data, ensure_ascii=False) == before
+            assert coach.handle(_one("B4", AT, "반"))["decision"] == "act"  # 고쳐서 같은 번호로 다시 보냄
+
+            items = [{"no": 1, "concept_id": "C12", "format": "객관식", "result": ""},
+                     {"no": 2, "concept_id": "C04", "format": "객관식", "result": "맞음"}]
+            o = coach.handle(_quiz("B6", "2026-11-26T10:00:00+09:00", items))
+            assert [g["verdict"] for g in o["gate"]] == ["held", "record_only"] and len(_results(coach, "C12")) == 1, o
+            o = coach.handle(_quiz("B6", "2026-11-26T10:05:00+09:00", [{**items[0], "result": "모름"}, items[1]]))
+            assert o["decision"] == "act" and o["concept"] == "C12" and len(_results(coach, "C04")) == 2, o
+        finally:
+            restore()
+
+
+def test_correction_rolls_back_on_failure():
+    import coach.pipeline as pl
+
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d))
+        try:
+            coach.handle(_one("F1", AT, "맞음"))
+            before, ok = json.dumps(coach.ledger.data, ensure_ascii=False), pl.judge
+            pl.judge = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("API 끊김"))
+            assert coach.handle(_one("F2", LATER, "반", corrects="F1"))["decision"] == "error"
+            assert json.dumps(coach.ledger.data, ensure_ascii=False) == before
+            pl.judge = ok
+            assert coach.handle(_one("F2", LATER, "반", corrects="F1"))["decision"] == "act"
+        finally:
+            restore()
+
+
+def test_verify_blocks_incomplete_cards():
+    from coach.verify import check
+
+    ledger = Ledger(load_json(EX / "ledger.json"))
+    good = dict(action="act", concept_id="C05", reason="r", style="장면 따라가기 (지난 두 번은 정의 설명)", explanation="설명",
+                quote="가짜 대답은 HTTPS 첫인사에서 들통난다.", question="q", answer="나", choices=["가", "나", "다", "라"])
+
+    def bad(fmt="객관식", **kw):
+        return check(Decision(**{**good, **kw}), ledger, [{"concept_id": "C05", "format": fmt}], EX / "textbook")
+
+    assert bad() == [] and bad(answer="2. 나") == [] and bad(answer="2번") == []
+    assert bad("서술", choices=[], answer="모범 답") == []
+    for kw in ({"explanation": " "}, {"answer": ""}, {"question": ""}, {"answer": "마"}, {"answer": "5번"},
+               {"choices": ["가", "나", "나", "라"]}, {"choices": ["가", "나", "", "라"]},
+               {"style": "정의 설명(다시 풀어 쓴 정의)"}, {"style": "다시 정의 설명"}, {"style": "정의설명"},
+               {"quote": "해커 서버는 byeolmart.com 이름의 진짜 인증서를 받을 수 없어서"},
+               {"quote": "DNSSEC의 도장은 사이트가 아니라 DNS 대답마다"}):
+        assert bad(**kw), kw
+    # 한 줄에 문장이 여럿이면 그중 온전한 문장 하나는 괜찮다
+    assert bad(quote="도장 검사가 없더라도 마지막 그물이 있습니다.") == []
+
+
+def test_whole_sentence_with_footnotes():
+    """실제 책 원고처럼 문장 뒤에 각주 표시가 붙어 있어도 온전한 문장으로 본다."""
+    from coach.verify import whole_sentence
+
+    book = '이름을 먼저 묻습니다.[^3] 답이 "가짜"일 수도 있습니다.[^4] 그래서 도장을 봅니다.'
+    for q in ("이름을 먼저 묻습니다.", '답이 "가짜"일 수도 있습니다.', "답이 \"가짜\"일 수도 있습니다.[^4]", "그래서 도장을 봅니다"):
+        assert whole_sentence(q, book), q
+    assert not whole_sentence('답이 "가짜"일 수도', book) and not whole_sentence("도장을 봅니다.", book)
+
+
+def test_card_source_comes_from_checked_file():
+    """AI가 출처 파일 이름을 틀리게 적어도 카드에는 코드가 실제로 확인한 교재 이름이 나온다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d), quote_file="C11_rag.md", answer="1번")
+        try:
+            o = coach.handle(_one("F1", AT, "모름", format="서술"))  # 보기 3개짜리 문제
+            text = (Path(d) / o["card"]).read_text(encoding="utf-8")
+            assert "교재 `C05_dns_poisoning.md`" in text and "C11_rag" not in text
+            assert "정답 보기</summary>\n\n가\n" in text  # 번호로 온 정답은 보기 글로 보여 준다
+        finally:
+            restore()
+
+
+def test_rejected_card_keeps_concept_for_next_study():
+    """카드가 검사에 걸려도 놓친 개념을 잊지 않고, 다음 공부 시작 때 다시 후보로 올린다."""
+    with tempfile.TemporaryDirectory() as d:
+        seen = []
+        coach, restore = _judged_coach(Path(d), seen, explanation="")
+        try:
+            o = coach.handle(_one("F1", AT, "반"))
+            assert o["decision"] == "bundle" and o["verify_failed"] and not list((Path(d) / "cards").iterdir())
+            coach.profile["goal"]["current"] = "웹·인터넷 기초"
+            coach.handle({"event_id": "S", "type": "study_start", "at": "2026-11-26T09:00:00+09:00", "payload": {}})
+            assert seen[-1] == ("S", ["C05"])
+        finally:
+            restore()
+
+
+DAY2 = "2026-11-26T09:00:00+09:00"
+
+
+def _start(eid: str, at: str) -> dict:
+    return {"event_id": eid, "type": "study_start", "at": at, "payload": {}}
+
+
+def test_concept_without_textbook_does_not_block_reviews():
+    """교재가 없는 개념은 카드를 낼 수 없으니, 검사에 걸린 뒤 묶음에 남아 다른 복습을 막으면 안 된다."""
+    from coach.verify import check
+
+    for first in (True, False):  # 퀴즈에서 바로 걸림 / 문제 한도 때문에 이미 묶음에 있던 것이 공부 시작 때 걸림
+        with tempfile.TemporaryDirectory() as d:
+            seen = []
+            coach, restore = _judged_coach(Path(d), seen)
+            try:
+                import coach.pipeline as pl
+                good = pl.judge
+
+                def fake(ledger, profile, event, situation, candidates, book_dir):
+                    if ledger.concept(candidates[0]["concept_id"])["textbook"]:
+                        return good(ledger, profile, event, situation, candidates, book_dir)
+                    seen.append((event["event_id"], [c["concept_id"] for c in candidates]))
+                    return Decision(action="act", concept_id=candidates[0]["concept_id"], reason="r", style="새 방식",
+                                    explanation="설명", quote="교재에 없는 문장을 지어냈습니다.", question="q",
+                                    choices=["가", "나", "다", "라"], answer="가"), {"tokens_in": 0}
+
+                pl.judge = fake
+                if first:
+                    o = coach.handle(_quiz("F1", AT, [
+                        {"no": 1, "concept_id": "C06", "format": "객관식", "result": "틀림"},
+                        {"no": 2, "concept_id": "C05", "format": "객관식", "result": "틀림"}]))
+                    assert o["verify_failed"] and coach.ledger.bundle_ids() == ["C05"], o
+                else:
+                    coach.ledger.add_to_bundle("C06", "2026-11-25", "오늘 문제 한도를 이미 씀")
+                    assert coach.handle(_start("S1", DAY2))["verify_failed"]
+                    assert coach.ledger.bundle_ids() == []
+            finally:
+                restore()
+
+
+def test_failed_correction_keeps_earlier_card_and_approval():
+    """같은 번호로 온 정정을 처리하다 실패해도, 전에 나간 카드와 기다리던 승인 요청은 그대로다."""
+    import coach.pipeline as pl
+    from coach.approvals import QueueApprover, requests
+
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d), approver=QueueApprover(Path(d)))
+        try:
+            coach.profile["limits"]["questions_per_day"] = 5
+            coach.handle(_one("F1", AT, "반"))
+            snap = lambda: {p.name: p.read_text(encoding="utf-8")  # noqa: E731
+                            for k in ("cards", "approvals") for p in (Path(d) / k).iterdir()}
+            before = snap()
+            assert len(before) == 2
+            fixed = _quiz("F1", LATER, [{"no": 1, "concept_id": "C05", "format": "객관식", "result": "반"},
+                                        {"no": 2, "concept_id": "C12", "format": "객관식", "result": "틀림"}])
+            ok, pl.judge = pl.judge, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("API 끊김"))
+            assert coach.handle(fixed)["decision"] == "error"
+            assert snap() == before
+            pl.judge = ok
+            # 승인 단계에서 실패하면 이번에 새로 만든 카드만 지운다
+            approver, coach.approver = coach.approver, lambda *a: (_ for _ in ()).throw(RuntimeError("화면 꺼짐"))
+            assert coach.handle(fixed)["decision"] == "error" and snap() == before
+            coach.approver = approver
+            assert coach.handle(fixed)["concept"] == "C12" and len(requests(Path(d))) == 2
+        finally:
+            restore()
+            coach.approver.close()
+
+
+def test_partial_correction_before_original_keeps_other_items():
+    """일부 문항만 고친 결과가 먼저 와도, 뒤늦게 온 원래 결과의 나머지 문항은 채운다."""
+    for number in (True, False):
+        with tempfile.TemporaryDirectory() as d:
+            coach, restore = _judged_coach(Path(d))
+            try:
+                items = [{"no": 1, "concept_id": "C05", "format": "객관식", "result": "틀림"},
+                         {"no": 2, "concept_id": "C12", "format": "객관식", "result": "반"}]
+                if not number:
+                    items = [{**i, "no": 0} for i in items]
+                fixed = _quiz("F2", LATER, [{**items[0], "result": "맞음"}])
+                fixed["payload"]["corrects"] = "F1"
+                coach.handle(fixed)
+                o = coach.handle(_quiz("F1", AT, items))
+                assert o["decision"] == "act" and o["concept"] == "C12", o
+                assert _results(coach)[-1] == ("F1", "맞음") and _results(coach, "C12")[-1] == ("F1", "반")
+                n = len(_results(coach, "C12"))
+                assert coach.handle(_quiz("F1", AT, items))["decision"] == "record_only"  # 한 번 더 와도 그대로
+                assert len(_results(coach, "C12")) == n and _results(coach)[-1] == ("F1", "맞음")
+            finally:
+                restore()
+
+
+def test_second_correction_asks_again():
+    """승인 뒤 맞음으로, 다시 틀림으로 고쳐지면: 예전 답과 겹치지 않는 새 승인 요청과 새 카드가 나온다."""
+    from coach.approvals import QueueApprover, decide, requests
+
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d), approver=QueueApprover(Path(d)))
+        try:
+            coach.profile["limits"]["questions_per_day"] = 5
+            first = coach.handle(_one("F1", AT, "반"))
+            decide(Path(d), requests(Path(d))[0]["id"], "approve")
+            coach.handle(_one("F1", LATER, "맞음"))
+            import coach.pipeline as pl
+            good = pl.judge
+
+            def other_style(*a):
+                dec, info = good(*a)
+                dec.style = "또 하나의 길"
+                return dec, info
+
+            pl.judge = other_style
+            again = coach.handle(_one("F1", "2026-11-25T12:00:00+09:00", "틀림"))
+            assert again["decision"] == "act" and again["card"] != first["card"], again
+            waiting = [r for r in requests(Path(d)) if r["_decision"] is None]
+            assert len(waiting) == 1 and len(requests(Path(d))) == 2
+            decide(Path(d), waiting[0]["id"], "reject", "이미 앎")
+        finally:
+            restore()
+            coach.approver.close()
+
+
+def test_choices_with_decimals_and_symbols():
+    """소수·부호·코드 기호가 든 보기를 같은 보기나 빈 보기로 오해하지 않는다."""
+    from coach.verify import check, matching_choice
+
+    ledger = Ledger(load_json(EX / "ledger.json"))
+    base = dict(action="act", concept_id="C05", reason="r", style="새 방식", explanation="설명", question="q",
+                quote="가짜 대답은 HTTPS 첫인사에서 들통난다.")
+    cands = [{"concept_id": "C05", "format": "객관식"}]
+    for choices in (["1.5초", "2.5초", "3.5초", "4.5초"], [">", "<", ">=", "*"], ["`>`", "`<`", "`*`", "`**`"],
+                    ["1", "2", "3", "4"], ["1.", "2.", "3.", "4."], ["1. 1.5초", "2. 2.5초", "3. 3.5초"]):
+        for answer in choices:
+            assert check(Decision(**base, choices=choices, answer=answer), ledger, cands, EX / "textbook") == [], choices
+            assert matching_choice(answer, choices) == answer
+    assert matching_choice("가", ["1) **가**", "2) 나"]) == "1) **가**"
+    for choices in (["1. 가", "2. 가", "3. 나"], ["**가**", "가", "나"], ["1) 3개", "2) 3개", "3) 4개"], ["가", " ", "나"]):
+        assert check(Decision(**base, choices=choices, answer=choices[2]), ledger, cands, EX / "textbook"), choices
+
+
+def test_correction_without_item_numbers():
+    """문항 번호가 없는 퀴즈에서 같은 개념이 두 번 나와도 두 결과가 뒤섞이지 않는다."""
+    def quiz(at, *results):
+        return _quiz("F1", at, [{"no": 0, "concept_id": "C05", "format": "객관식", "result": r} for r in results])
+
+    for new in (("맞음", "맞음"), ("맞음", "모름"), ("반", "틀림")):
+        with tempfile.TemporaryDirectory() as d:
+            coach, restore = _judged_coach(Path(d))
+            try:
+                coach.handle(quiz(AT, "반", "맞음"))
+                coach.handle(quiz(LATER, *new))
+                assert sorted(r for q, r in _results(coach) if q == "F1") == sorted(new), _results(coach)
+            finally:
+                restore()
+    with tempfile.TemporaryDirectory() as d:  # 하나만 고쳐 보내면 어느 문항인지 알 수 없다 → 짐작하지 않고 알린다
+        coach, restore = _judged_coach(Path(d))
+        try:
+            coach.handle(quiz(AT, "반", "맞음"))
+            o = coach.handle(quiz(LATER, "맞음"))
+            assert sorted(r for q, r in _results(coach) if q == "F1") == ["맞음", "반"], o
+            assert any("어느 문항" in n for n in o["notes"]), o
+        finally:
+            restore()
+
+
+def test_correction_retires_card_sent_at_next_study():
+    """미뤘다가 다음 공부 시작 때 나간 카드도, 그 근거였던 퀴즈가 고쳐지면 거둔다. 다른 근거가 남아 있으면 둔다."""
+    from coach.approvals import QueueApprover, requests
+
+    for other_miss in (False, True):
+        with tempfile.TemporaryDirectory() as d:
+            coach, restore = _judged_coach(Path(d), approver=QueueApprover(Path(d)))
+            try:
+                coach.profile["limits"]["questions_per_day"] = 0
+                coach.profile["goal"]["current"] = "웹·인터넷 기초"
+                coach.handle(_one("F1", AT, "반"))
+                if other_miss:
+                    coach.handle(_one("F2", "2026-11-25T15:00:00+09:00", "틀림"))
+                coach.profile["limits"]["questions_per_day"] = 1
+                o = coach.handle(_start("S", DAY2))
+                assert o["decision"] == "act" and o["concept"] == "C05", o
+                fix = coach.handle(_one("F3", "2026-11-26T10:00:00+09:00", "맞음", corrects="F1"))
+                card = (Path(d) / o["card"]).read_text(encoding="utf-8")
+                assert card.startswith("> **이 카드는 풀지") != other_miss, fix
+                assert len(requests(Path(d))) == (1 if other_miss else 0)
+                if other_miss:  # 남은 근거까지 고쳐지면 그때 거둔다
+                    coach.handle(_one("F4", "2026-11-26T11:00:00+09:00", "맞음", corrects="F2"))
+                    assert (Path(d) / o["card"]).read_text(encoding="utf-8").startswith("> **이 카드는 풀지")
+                    assert requests(Path(d)) == []
+            finally:
+                restore()
+                coach.approver.close()
+
+
+def test_retired_words_and_cost_reasons():
+    """거둔 카드의 말은 '그 퀴즈'만 말하고, 비용 리포트는 정정·지난 판·늦은 결과를 제 이유로 적는다."""
+    from coach.card import RETIRED
+    from tools.cost_report import gate_reason
+
+    assert "그 퀴즈에서는" in RETIRED
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d))
+        try:
+            coach.handle(_one("N", "2026-11-27T10:00:00+09:00", "맞음"))
+            coach.handle(_one("F1", AT, "맞음", cid="C04"))
+            for ev, word in [(_one("F2", "2026-11-25T10:01:00+09:00", "맞음", cid="C04"), "번호만 다른"),
+                             (_one("F3", "2026-11-25T13:00:00+09:00", "맞음", cid="C05", corrects="F1"), "정정"),
+                             (_one("F4", LATER, "맞음", cid="C05", corrects="F1"), "더 나중에 고친"),
+                             (_one("F5", "2026-11-25T14:00:00+09:00", "맞음", cid="C05", corrects="F1"), "정정"),
+                             (_one("L1", AT, "반"), "늦게"), (_one("L2", AT, "반", cid="C12"), "늦게")]:
+                o = coach.handle(ev)
+                assert "ai" not in o and word in gate_reason(o), (ev["event_id"], gate_reason(o), o)
+        finally:
+            restore()
 
 
 if __name__ == "__main__":

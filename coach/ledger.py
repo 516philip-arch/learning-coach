@@ -5,7 +5,7 @@ import json
 import os
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 MISS = {"반", "틀림", "모름"}
@@ -36,6 +36,19 @@ def event_day(event: dict) -> str:
     return datetime.fromisoformat(event["at"]).date().isoformat()
 
 
+def moment(text: str) -> datetime:
+    """시각 글을 서로 비교할 수 있는 시각으로. 시간대가 안 적혀 있으면 한국 시각으로 본다."""
+    t = datetime.fromisoformat(text)
+    return t if t.tzinfo else t.replace(tzinfo=timezone(timedelta(hours=9)))
+
+
+def is_later(a: dict, b: dict) -> bool:
+    """이력 a가 b보다 나중인가. 시각이 둘 다 있으면 시각으로, 없으면 날짜로 본다 (같은 날이면 아니라고 봄)."""
+    if a.get("quiz_at") and b.get("quiz_at"):
+        return moment(a["quiz_at"]) > moment(b["quiz_at"])
+    return a["date"] > b["date"]
+
+
 class Ledger:
     def __init__(self, data: dict):
         self.data = copy.deepcopy(data)
@@ -44,6 +57,10 @@ class Ledger:
         self.data.setdefault("bundle", [])
         self.data.setdefault("other_items", [])
         self.data.setdefault("signals", [])
+        self.data.setdefault("quizzes", {})  # 퀴즈마다 지금 쓰는 판과 지금까지 본 판 (quiz_log.py)
+        self.data.setdefault("quiz_alias", {})  # 정정·중복으로 온 사건 번호 → 원래 퀴즈 번호
+        self.data.setdefault("corrected", [])  # 정정되어 이력에서 뺀, 고치기 전 값
+        self.data.setdefault("cards", [])  # 퀴즈 때문에 나간 카드와 그 근거 퀴즈 (정정이 오면 거두려고)
 
     # ---- 읽기 ----
     def concept(self, cid: str) -> dict | None:
@@ -72,31 +89,42 @@ class Ledger:
         if event_id not in self.data["processed_events"]:
             self.data["processed_events"].append(event_id)
 
-    def add_quiz_item(self, event: dict, item: dict) -> dict | None:
-        """퀴즈 문항 하나를 이력에 더한다. 장부에 없는 개념이면 따로 적어 둔다."""
-        day = event_day(event)
+    def add_quiz_item(self, event: dict, item: dict, quiz: str | None = None, when: dict | None = None,
+                      reset: bool = True) -> dict | None:
+        """퀴즈 문항 하나를 이력에 날짜 순서대로 더한다. 장부에 없는 개념이면 따로 적어 둔다.
+        정정이면 quiz(원래 퀴즈 번호)·when(원래 푼 날짜와 시각)을 받아 그 자리에 넣는다."""
+        quiz = quiz or event["event_id"]
+        when = when or {"date": event_day(event), "quiz_at": event["at"]}
         cid = item.get("concept_id")
         concept = self.concept(cid) if cid else None
         if concept is None:
             self.data["other_items"].append({
-                "date": day, "quiz": event["event_id"],
+                "date": when["date"], "quiz": quiz, "no": item.get("no"),
                 "concept_name": item.get("concept_name"), "format": item["format"], "result": item["result"],
             })
             return None
-        entry = {"date": day, "quiz": event["event_id"], "quiz_at": event["at"], "no": item.get("no"),
+        entry = {"date": when["date"], "quiz": quiz, "quiz_at": when["quiz_at"], "no": item.get("no"),
                  "format": item["format"], "result": item["result"]}
+        newer = [h for h in concept["history"] if is_later(h, entry)]
         if item.get("note"):
             entry["note"] = item["note"]
-        same_quiz_miss = any(h["quiz"] == event["event_id"] and h["result"] in MISS for h in concept["history"])
+        same_quiz_miss = any(h["quiz"] == quiz and h["result"] in MISS for h in concept["history"])
         if item["result"] in MISS and same_quiz_miss:
             entry["note"] = (entry.get("note", "") + " · 같은 퀴즈에서 또 놓침").lstrip(" ·")
         elif item["result"] in MISS and self.miss_count(concept) >= 1:
             entry["note"] = (entry.get("note", "") + " · 다시 놓침").lstrip(" ·")
-            # 새로 놓쳤다는 증거가 생겼으니 알림 횟수를 다시 센다
-            concept["mentions_before_reset"] = concept["mentions"]
-            concept["mentions"] = 0
-        concept["history"].append(entry)
+            if reset and not newer:  # 새로 놓쳤다는 증거가 생겼으니 알림 횟수를 다시 센다 (늦게 온 옛 결과는 아님)
+                concept["mentions_before_reset"] = concept["mentions"]
+                concept["mentions_reset_by"] = quiz
+                concept["mentions"] = 0
+        concept["history"].insert(len(concept["history"]) - len(newer), entry)
         return concept
+
+    def has_newer_result(self, cid: str, quiz: str) -> bool:
+        """이 퀴즈보다 나중에 본 퀴즈에서 이 개념의 결과가 이미 있는가."""
+        history = self.concept(cid)["history"]
+        mine = [h for h in history if h["quiz"] == quiz]
+        return bool(mine) and any(h["quiz"] != quiz and is_later(h, mine[0]) for h in history)
 
     def count_question(self, day: str) -> None:
         self.data["daily"].setdefault(day, {}).setdefault("questions", 0)
@@ -107,9 +135,10 @@ class Ledger:
         c["explanations"].append({"date": day, "style": style, "by": "코치"})
         c["mentions"] += 1
 
-    def add_to_bundle(self, cid: str, day: str, reason: str) -> None:
+    def add_to_bundle(self, cid: str, day: str, reason: str, quiz: str | None = None) -> None:
         if cid not in self.bundle_ids():
-            self.data["bundle"].append({"concept_id": cid, "since": day, "reason": reason})
+            self.data["bundle"].append({"concept_id": cid, "since": day, "reason": reason,
+                                        **({"quiz": quiz} if quiz else {})})
 
     def remove_from_bundle(self, cid: str) -> None:
         self.data["bundle"] = [b for b in self.data["bundle"] if b["concept_id"] != cid]
@@ -136,9 +165,9 @@ class Ledger:
         quizzes = {h["quiz"]: h["quiz_at"] for c in self.data["concepts"] for h in c["history"]
                    if h["date"] == day and h.get("quiz_at")}
         if signal_at:
-            t = datetime.fromisoformat(signal_at)
-            quizzes = {q: qa for q, qa in quizzes.items() if datetime.fromisoformat(qa) >= t}
-        return min(quizzes, key=lambda q: datetime.fromisoformat(quizzes[q])) if quizzes else None
+            t = moment(signal_at)
+            quizzes = {q: qa for q, qa in quizzes.items() if moment(qa) >= t}
+        return min(quizzes, key=lambda q: moment(quizzes[q])) if quizzes else None
 
     def attach_signals(self, day: str, from_quiz: str | None = None) -> list[tuple[str, str]]:
         """그날 아직 개념이 안 붙은 '헷갈림' 신호를 개념에 붙인다. 붙인 (개념, 방법) 목록을 돌려준다.

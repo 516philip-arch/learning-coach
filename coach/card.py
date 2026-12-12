@@ -5,6 +5,10 @@ from pathlib import PurePosixPath
 from .judge import Decision
 
 
+# 카드를 낸 뒤 퀴즈 결과가 고쳐져, 놓친 것이 아니게 된 카드의 맨 위에 붙이는 말
+RETIRED = "> **이 카드는 풀지 않아도 됩니다.** 카드를 낸 뒤 퀴즈 결과가 고쳐졌고, 그 퀴즈에서는 놓친 것이 아니었습니다.\n\n"
+
+
 def render(decision: Decision, concept: dict, fmt: str, event: dict) -> str:
     lines = [
         f"# 오늘의 복습 — {concept['name']}",

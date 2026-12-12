@@ -50,7 +50,8 @@ PICKS = [
 ]
 
 DECISION = {"act": "끼어듦 (복습 카드)", "silent": "침묵", "record_only": "기록만"}
-VERDICT = {"candidate": "후보", "silent": "침묵", "later": "뒤로 미룸", "record_only": "기록만"}
+VERDICT = {"candidate": "후보", "silent": "침묵", "later": "뒤로 미룸", "record_only": "기록만",
+           "held": "보류"}
 
 
 def load_run(run_dir: Path):

@@ -1,11 +1,12 @@
 """코치 본체: 사건 하나를 받아 장부 → 거름망 → 판단 → 검증 → 카드 → 승인 → 기록 순서로 처리한다."""
 
 import copy
+import glob
 import json
 from collections.abc import Callable
 from pathlib import Path
 
-from . import approvals, card, gate, verify
+from . import approvals, card, gate, quiz_log, verify
 from .judge import Decision, judge
 from .ledger import MISS_WEIGHT, Ledger, days_off, event_day
 from .redact import confusion_lines, find_hidden_instructions, redact, redact_private_all
@@ -39,11 +40,23 @@ class Coach:
         return out
 
     def _handle(self, event: dict) -> dict:
+        problem = quiz_log.shape_problem(event)
+        if problem:  # 모양이 깨진 사건: 장부를 건드리지 않고 보류. 고쳐서 같은 번호로 다시 보내면 처음부터 처리한다
+            return self._hold(event, problem)
         if self.private_words:  # 이름·회사 같은 단어는 어떤 사건이든 AI·기록에 닿기 전에 가린다
             event = redact_private_all(event, self.private_words)
         out = {"event_id": event["event_id"], "type": event["type"], "at": event["at"],
                "decision": "record_only", "gate": [], "bundled": [], "notes": []}
-        if self.ledger.is_processed(event["event_id"]):
+        self._undo_after: tuple[str, set[str]] | None = None  # 정정으로 근거가 사라진 카드 (처리가 끝난 뒤 거둔다)
+        if event["type"] == "quiz_result":
+            reading = quiz_log.classify(self.ledger, event)
+            if reading.kind in ("duplicate", "stale"):
+                out["notes"].append(reading.why)
+                quiz_log.remember(self.ledger, event, reading)
+                self.ledger.mark_processed(event["event_id"])
+                self._write_log(out)
+                return out
+        elif self.ledger.is_processed(event["event_id"]):
             out["notes"].append("이미 처리한 사건 → AI를 부르지 않고 기록만 (장부도 다시 바꾸지 않음)")
             self._write_log(out)
             return out
@@ -57,6 +70,7 @@ class Coach:
         # 처리 도중 실패하면 장부·목표·진행표를 사건 전 상태로 되돌리고, 처리함 표시도 하지 않는다
         # (같은 사건이 다시 오면 처음부터 다시 판단할 수 있게)
         snapshot = (copy.deepcopy(self.ledger.data), copy.deepcopy(self.profile), dict(self.progress))
+        files = self._files_of(event["event_id"])
         try:
             handler(event, out)
             self.ledger.mark_processed(event["event_id"])
@@ -64,33 +78,107 @@ class Coach:
             self.ledger.data, profile, self.progress = snapshot
             self.profile.clear()
             self.profile.update(profile)
-            for p in (self.out_dir / "cards").glob(f"{event['event_id']}_*.md"):
-                p.unlink()
-            for req in approvals.requests(self.out_dir):  # 이 사건에서 남긴 '물을 것'도 거둔다
-                if req["event_id"] == event["event_id"] and req["_decision"] is None:
-                    (self.out_dir / approvals.APPROVAL_DIR / f"{req['id']}.json").unlink(missing_ok=True)
+            # 이번에 새로 만든 카드·'물을 것'만 거둔다 (같은 번호의 앞선 판에서 이미 나간 것은 그대로)
+            for p in self._files_of(event["event_id"]) - files:
+                p.unlink(missing_ok=True)
             out = {**out, "decision": "error", "bundled": [], "error": f"{type(e).__name__}: {e}"}
             out["notes"] = [f"처리 실패 → 장부를 되돌리고 처리함 표시 안 함 ({type(e).__name__})"]
+            self._undo_after = None
+        if self._undo_after:
+            self._retire_cards(out, *self._undo_after)
         self._write_log(out)
         return out
 
+    def _files_of(self, event_id: str) -> set[Path]:
+        """이 사건 번호로 만든 카드와, 아직 답하지 않은 승인 요청 파일들."""
+        mine = {self.out_dir / c["file"] for c in self.ledger.data["cards"] if c["event"] == event_id}
+        mine |= {p for c in self.ledger.data["concepts"]
+                 for p in (self.out_dir / "cards").glob(f"{glob.escape(event_id)}_{c['id']}*.md")}
+        return mine | {self.out_dir / approvals.APPROVAL_DIR / f"{r['id']}.json"
+                       for r in approvals.requests(self.out_dir)
+                       if r["event_id"] == event_id and r["_decision"] is None}
+
+    def _hold(self, event, problem: str) -> dict:
+        get = event.get if isinstance(event, dict) else (lambda _key: None)
+        at = None if "시각" in problem or "'at'" in problem else get("at")
+        out = {"event_id": str(get("event_id") or "(번호 없음)"), "type": str(get("type") or "(종류 없음)"),
+               "at": at if isinstance(at, str) else None, "decision": "error", "gate": [], "bundled": [],
+               "notes": ["읽을 수 없는 사건 → 장부를 바꾸지 않고 보류 (고쳐서 다시 보내면 처리함)"],
+               "error": problem}
+        if self.private_words:
+            out = redact_private_all(out, self.private_words)
+        self._write_log(out)
+        return out
+
+    def _retire_cards(self, out: dict, quiz: str, cids: set[str]) -> None:
+        """정정으로 '놓치지 않은 것'이 된 개념: 답을 기다리는 승인은 거두고, 이미 나간 카드에는 표시를 붙인다."""
+        for sent in quiz_log.cards_without_ground(self.ledger, quiz, cids):
+            cid, sent["retired"] = sent["concept_id"], out["event_id"]
+            for req in approvals.withdraw(self.out_dir, sent["event"], cid):
+                self.ledger.record_approval(cid, req["day"], req["action"], "withdrawn", "퀴즈 결과가 고쳐짐")
+                out["notes"].append(f"{cid} 승인 요청을 거둠 (퀴즈 결과가 고쳐짐)")
+            path = self.out_dir / sent["file"]
+            if path.exists():
+                path.write_text(card.RETIRED + path.read_text(encoding="utf-8"), encoding="utf-8")
+                out["notes"].append(f"{cid} 복습 카드에 '풀지 않아도 됨' 표시를 붙임")
+
     # ------------------------------------------------------------------ 사건별
     def _on_quiz_result(self, event: dict, out: dict) -> None:
+        reading = quiz_log.classify(self.ledger, event)
+        quiz, correction, fill = reading.quiz, reading.kind == "correction", reading.kind == "fill"
+        if reading.why:
+            out["notes"].append(reading.why)
+        late = quiz_log.is_late(self.ledger, event, quiz)
+        items = []
+        for item in event["payload"]["items"]:
+            problem = quiz_log.item_problem(item)
+            if problem:
+                get = item.get if isinstance(item, dict) else (lambda _key: None)
+                out["gate"].append({"item": get("no"), "concept": get("concept_id") or get("concept_name"),
+                                    "verdict": "held", "why": f"{problem} → 이 문항은 보류"})
+                out["notes"].append(f"문항 {get('no')} 보류: {problem}")
+            else:
+                items.append(item)
+        if fill:  # 일부만 고친 결과가 먼저 와 있음 → 거기 없던 문항만 더한다
+            items = quiz_log.missing_items(self.ledger, quiz, items)
+        already = quiz_log.missed_in(self.ledger, quiz)  # 이 퀴즈에서 이미 놓친 것으로 처리한 개념
+        newly: set[str] = set()
+        if correction:
+            newly, cleared, changes = quiz_log.correct(self.ledger, event, quiz, items)
+            out["notes"].append("고친 점: " + (" / ".join(changes) if changes else "없음"))
+            if cleared:
+                self._undo_after = (quiz, cleared)
+
         candidates = []
         seen = set()
-        for item in event["payload"]["items"]:
-            concept = self.ledger.add_quiz_item(event, item)
+        for item in items:
+            if correction:
+                concept = self.ledger.concept(item.get("concept_id"))
+            else:
+                concept = self.ledger.add_quiz_item(event, item, quiz=quiz)
             if concept is None:
-                out["gate"].append({"item": item["no"], "concept": item.get("concept_name"),
+                out["gate"].append({"item": item.get("no"), "concept": item.get("concept_name"),
                                     "verdict": "record_only", "why": "장부에 없던 개념 → 따로 기록만"})
                 continue
+            if correction and concept["id"] not in newly:
+                out["gate"].append({"item": item.get("no"), "concept": concept["id"], "verdict": "record_only",
+                                    "why": "정정으로 새로 놓친 개념이 아님 → 이력만 맞춤"})
+                continue
+            if fill and concept["id"] in already:
+                out["gate"].append({"item": item.get("no"), "concept": concept["id"], "verdict": "record_only",
+                                    "why": "이 퀴즈에서 이미 놓친 것으로 처리한 개념 → 이력만 더함"})
+                continue
+            if self.ledger.has_newer_result(concept["id"], quiz):
+                out["gate"].append({"item": item.get("no"), "concept": concept["id"], "verdict": "record_only",
+                                    "why": "이 개념은 더 나중에 본 퀴즈 결과가 이미 있음 → 이력만 제자리에 더함"})
+                continue
             verdict, why = gate.triage_concept(self.ledger, self.profile, concept["id"], item["result"])
-            out["gate"].append({"item": item["no"], "concept": concept["id"], "verdict": verdict, "why": why})
+            out["gate"].append({"item": item.get("no"), "concept": concept["id"], "verdict": verdict, "why": why})
             if verdict == "candidate":
                 fmt = question_format(item, self.ledger.miss_count(concept))
                 if concept["id"] in seen:  # 한 퀴즈에서 같은 개념을 두 문항 놓침 → 후보는 하나로 (형식은 그대로)
                     cand = next(c for c in candidates if c["concept_id"] == concept["id"])
-                    cand["note"] += f" · 같은 퀴즈 {item['no']}번도 놓침({item['result']})"
+                    cand["note"] += f" · 같은 퀴즈 {item.get('no')}번도 놓침({item['result']})"
                     if MISS_WEIGHT[item["result"]] > MISS_WEIGHT[cand["result"]]:
                         cand["result"] = item["result"]  # 더 무거운 결과로 본다
                     if fmt == SHORT_CHOICE:  # 어느 문항이든 서술에 '모름'이면 서술을 또 내지 않는다
@@ -100,6 +188,7 @@ class Coach:
                 candidates.append({"concept_id": concept["id"], "format": fmt, "note": why,
                                    "result": item["result"]})
 
+        quiz_log.remember(self.ledger, event, reading)
         # 퀴즈 답을 낼 때 한 말("2. 모르겠습니다 …")을 이번 문항의 개념에 붙인다
         for cid, how in self.ledger.attach_signals(event_day(event), from_quiz=event["event_id"]):
             out["notes"].append(f"헷갈림 신호를 {cid}에 붙임 ({how})")
@@ -108,7 +197,17 @@ class Coach:
             silent = any(g["verdict"] == "silent" for g in out["gate"])
             out["decision"] = "silent" if silent else "record_only"
             return
-        self._decide(event, out, candidates, situation=f"퀴즈 '{event['payload']['chapter']}' 결과가 도착함")
+        if late:  # 지난 날짜의 결과가 뒤늦게 옴 → 공부 흐름을 끊지 않고 다음 공부 시작 때 다시 본다
+            day = event_day(event)
+            for cand in candidates:
+                self.ledger.add_to_bundle(cand["concept_id"], day, "지난 날짜의 퀴즈 결과가 늦게 옴", quiz)
+            out["decision"] = "bundle"
+            out["bundled"] = [c["concept_id"] for c in candidates]
+            out["notes"].append("지난 날짜의 결과가 늦게 옴 → AI를 부르지 않고 다음 공부 시작 때로 미룸")
+            return
+        chapter = event["payload"].get("chapter") or "이름 없는 퀴즈"
+        self._decide(event, out, candidates, quiz=quiz,
+                     situation=f"퀴즈 '{chapter}' 결과가 " + ("고쳐져서 다시 도착함" if correction else "도착함"))
 
     def _on_study_start(self, event: dict, out: dict) -> None:
         day = event_day(event)
@@ -183,14 +282,15 @@ class Coach:
             return
         self._decide(event, out, candidates, situation)
 
-    def _decide(self, event: dict, out: dict, candidates: list[dict], situation: str) -> None:
+    def _decide(self, event: dict, out: dict, candidates: list[dict], situation: str,
+                quiz: str | None = None) -> None:
         day = event_day(event)
         for cand in candidates:
             cand["goal_match"] = self.profile["goal"]["current"] in self.ledger.concept(cand["concept_id"])["goal_tags"]
 
         if not gate.question_room(self.ledger, self.profile, day):
             for cand in candidates:
-                self.ledger.add_to_bundle(cand["concept_id"], day, "오늘 문제 한도를 이미 씀")
+                self.ledger.add_to_bundle(cand["concept_id"], day, "오늘 문제 한도를 이미 씀", quiz)
             out["decision"] = "bundle"
             out["bundled"] = [c["concept_id"] for c in candidates]
             out["notes"].append("오늘 문제 한도를 이미 씀 → AI를 부르지 않고 다음 공부 시작 때로 미룸")
@@ -210,10 +310,20 @@ class Coach:
             out["verify_failed"] = problems
             out["notes"].append(f"검증 실패 → {chosen} 카드는 내지 않고 침묵")
             chosen = None
+        elif chosen:
+            verify.tidy(decision, self.ledger.concept(chosen))  # 출처·정답 표시는 코드가 확인한 값으로 맞춘다
 
         # AI 판단대로 나머지 후보를 나눈다: bundle_ids 는 다음 공부 시작 때로, 나머지는 침묵
         cand_ids = [c["concept_id"] for c in candidates]
-        if decision.action == "bundle":
+        if problems and self.use_ai:
+            # 카드를 못 냈다고 놓친 개념을 잊지 않게 다음 공부 시작 때로 넘긴다.
+            # 교재가 없는 개념은 언제 다시 해도 검사를 통과할 수 없으니, 묶음에 남아 다른 복습을 막지 않게 뺀다
+            to_bundle = [cid for cid in cand_ids if self.ledger.concept(cid)["textbook"]]
+            for cid in cand_ids:
+                if cid not in to_bundle:
+                    self.ledger.remove_from_bundle(cid)
+                    out["notes"].append(f"{cid}은(는) 교재가 없어 카드를 낼 수 없음 → 묶음에 넣지 않음")
+        elif decision.action == "bundle":
             to_bundle = [cid for cid in decision.bundle_ids if cid in cand_ids] or cand_ids
         elif decision.action == "silent":
             to_bundle = []
@@ -221,7 +331,7 @@ class Coach:
         else:
             to_bundle = [cid for cid in decision.bundle_ids if cid in cand_ids and cid != decision.concept_id]
         for cid in to_bundle:
-            self.ledger.add_to_bundle(cid, day, decision.reason)
+            self.ledger.add_to_bundle(cid, day, decision.reason, quiz)
             out["bundled"].append(cid)
         silenced = [cid for cid in cand_ids if cid not in to_bundle and cid != chosen]
         if silenced:
@@ -234,8 +344,16 @@ class Coach:
         cand = next(c for c in candidates if c["concept_id"] == chosen)
         concept = self.ledger.concept(chosen)
         card_md = card.render(decision, concept, cand["format"], event)
-        card_path = self.out_dir / "cards" / f"{event['event_id']}_{chosen}.md"
+        card_path, n = self.out_dir / "cards" / f"{event['event_id']}_{chosen}.md", 1
+        sent = {c["file"] for c in self.ledger.data["cards"]}
+        while card_path.relative_to(self.out_dir).as_posix() in sent:  # 정정이 거듭돼 같은 사건·개념으로 카드가 또 나옴 → 앞 카드를 덮어쓰지 않는다
+            n += 1
+            card_path = card_path.with_name(f"{event['event_id']}_{chosen}-{n}.md")
         card_path.write_text(card_md, encoding="utf-8")
+        grounds = quiz_log.evidence(self.ledger, chosen, quiz)
+        if grounds:
+            self.ledger.data["cards"].append({"file": card_path.relative_to(self.out_dir).as_posix(),
+                                              "event": event["event_id"], "concept_id": chosen, "quizzes": grounds})
 
         self.ledger.count_question(day)
         self.ledger.record_explanation(chosen, day, decision.style)

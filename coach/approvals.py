@@ -161,6 +161,19 @@ def apply_pending_in_memory(run_dir: Path, ledger: Ledger, progress: dict) -> li
     return notes
 
 
+def withdraw(run_dir: Path, event_id: str, cid: str) -> list[dict]:
+    """근거가 된 퀴즈 결과가 고쳐졌을 때: 아직 답하지 않은 승인 요청을 거둔다. 이미 내린 결정은 그대로 둔다."""
+    if not _dir(run_dir).is_dir():
+        return []
+    gone = []
+    with run_lock(run_dir):
+        for req in requests(run_dir):
+            if req["event_id"] == event_id and req["concept_id"] == cid and req["_decision"] is None:
+                (_dir(run_dir) / f"{req['id']}.json").unlink(missing_ok=True)
+                gone.append(req)
+    return gone
+
+
 def _mark_applied(run_dir: Path, req: dict, dec: dict, by: str, note: str) -> None:
     dec.update(applied=True, applied_by=by, applied_note=note,
                applied_at=datetime.now().isoformat(timespec="seconds"))
@@ -248,6 +261,10 @@ class QueueApprover:
         context = context or {}
         rid = f"{event_id}__{concept_id}".replace(" ", "_")
         rid = "".join(ch if ch.isalnum() or ch in "_-" else "-" for ch in rid)
+        base, n = rid, 1
+        while any((_dir(self.run_dir) / f"{rid}{end}").exists() for end in (".json", ".decision.json")):
+            n += 1  # 정정이 거듭돼 같은 사건·개념을 다시 물음 → 예전 답과 겹치지 않게 순번을 붙인다
+            rid = f"{base}-{n}"
         req = {"id": rid, "run": self.run_dir.name, "event_id": event_id, "action": action,
                "concept_id": concept_id, "asked_at": datetime.now().isoformat(timespec="seconds"), **context}
         save_json(_dir(self.run_dir) / f"{rid}.json", req)
