@@ -26,7 +26,7 @@ python -m venv .venv
 .venv\Scripts\python replay.py --no-ai        # ② 키 없이 바로 됨
 copy .env.example .env                        # ③ .env 를 열어 ANTHROPIC_API_KEY 를 넣고
 .venv\Scripts\python replay.py                # ③ 예제 사건 13개를 AI 판단으로 다시 틀기
-.venv\Scripts\python tests\test_core.py       # 핵심 규칙 시험 28개 (비용 없음)
+.venv\Scripts\python tests\test_core.py       # 핵심 규칙 시험 51개 (비용 없음)
 ```
 
 ### Mac / Linux (터미널)
@@ -40,16 +40,16 @@ python3 -m venv .venv                         # Ubuntu에서 실패하면: sudo 
 .venv/bin/python replay.py --no-ai            # ② 키 없이 바로 됨
 cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_API_KEY 를 넣고
 .venv/bin/python replay.py                    # ③ 예제 사건 13개를 AI 판단으로 다시 틀기
-.venv/bin/python tests/test_core.py           # 핵심 규칙 시험 28개 (비용 없음)
+.venv/bin/python tests/test_core.py           # 핵심 규칙 시험 51개 (비용 없음)
 ```
 
 ### 이렇게 나오면 정상
 
 | 실행 | 확인할 줄 (`# 다시 틀기 결과` 바로 아래) |
 |---|---|
-| `replay.py --no-ai` | `판단 채점: 7/15 맞음 (끼어들어야 함 0/6 · 끼어들지 말아야 함 7/9)` — AI 없이 거름망(규칙)만 돌린 것이라, 맨 끝 채점표의 **틀림** 8줄과 '검증 실패' 메모는 정상입니다 |
+| `replay.py --no-ai` | `판단 채점: 7/15 맞음 (끼어들어야 함 0/6 · 끼어들지 말아야 함 7/9)` — 설명과 문제를 쓸 AI가 없어 카드가 나가지 않으므로, 맨 끝 채점표의 **틀림** 8줄과 '검증 실패' 메모는 정상입니다 |
 | `replay.py` | `판단 채점: 15/15 맞음` — 같은 예제로 5번 돌려 5번 모두 15/15 |
-| `tests/test_core.py` | `28개 모두 통과` |
+| `tests/test_core.py` | `51개 모두 통과` |
 
 결과는 `runs/<시각>/` 에 남습니다.
 
@@ -65,8 +65,8 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 직접 돌리지 않아도 [records/](records/README.md) 의 기록 7건에서 아래를 모두 볼 수 있습니다. 직접 돌렸다면 결과 폴더에서:
 
 - **실제 유용성** — `runs/<시각>/cards/` 의 복습 카드. 교재 문장을 그대로 인용하고, 지난번과 다른 설명 방식으로 문제 1개
-- **판단 정확성** — `summary.md` 의 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9). 정답은 `examples/scenario/expected.json`
-- **작업 완수** — `log.jsonl` 의 AI 도구 호출. Deep Agents가 읽기 전용 도구로 장부·교재를 읽고 결정까지 이어 감. `replay.py` 로 언제든 다시 틀기
+- **판단 정확성** — `summary.md` 의 판단 채점 15사례 (끼어들어야 함 6 · 끼어들지 말아야 함 9). 정답은 `examples/scenario/expected.json`. 고르는 순서는 간단한 코드로 옮겨도 같은 채점표에서 15/15입니다. AI가 꼭 필요한 곳은 그다음, 책을 찾아 읽고 지난번과 다르게 다시 설명하는 일입니다
+- **작업 완수** — `log.jsonl` 의 AI 도구 호출. Deep Agents가 읽기 전용 도구로 장부를 읽고, 교재에서 필요한 장을 찾아 읽고, 지난번과 다른 설명과 문제를 씀. `replay.py` 로 언제든 다시 틀기
 - **개인화** — 장면 6: 사건 `E07` 에서 목표를 'AI 보안' → '웹·인터넷 기초'로 바꾸면 `E08` 에서 고르는 개념이 달라짐
 - **통제 · 추적** — 장면 5: 진행표 쓰기를 사람이 **거절**하면 쓰지 않고 이유를 장부에 남김. `log.jsonl` 의 `approval_decision`. LangSmith 키를 넣으면 같은 흐름이 LangSmith 프로젝트 `learning-coach` 에도 남음. 기록 1(판단 Q-1118)의 실제 LangSmith 실행은 [로그인 없이 볼 수 있음](https://smith.langchain.com/public/7fe7d26d-a588-47b0-b7af-2238402daabc/r/01a25fbf-e8c3-77bf-868e-3b561f03a0d4)
 
@@ -116,9 +116,10 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 | 파일 | 하는 일 |
 |---|---|
 | `coach/ledger.py` | 장부: 개념별 이력·설명 기록·알림 횟수·처리한 사건·미뤄 둔 묶음 |
+| `coach/quiz_log.py` | 퀴즈 이력: 고쳐 보낸 결과·같은 결과 두 번·늦게 온 지난 결과 처리, 읽을 수 없는 결과는 보류 |
 | `coach/gate.py` | 거름망: AI를 부르지 않는 규칙 (해결된 개념·알림 한도·목표 순서) |
-| `coach/judge.py` | Deep Agents 판단: 읽기 전용 도구로 장부·교재를 읽고 지금/묶음/침묵 |
-| `coach/verify.py` | 검증: 근거 문장이 교재에 그대로 있나, 설명 방식이 바뀌었나, 문제 형식 |
+| `coach/judge.py` | Deep Agents 판단: 읽기 전용 도구로 장부·교재를 찾아 읽고 지금/묶음/침묵을 정한 뒤, 다시 설명하는 글과 문제를 씀 |
+| `coach/verify.py` | 검증: 근거 문장이 교재에 그대로 있나, 설명 방식 이름이 바뀌었나, 문제 형식, 빈칸·보기에 없는 정답 |
 | `coach/card.py` | 복습 카드 한 장 |
 | `coach/redact.py` | 비밀 값 가리기 · 숨은 지시 찾기 |
 | `coach/pipeline.py` | 사건 하나를 위 순서대로 처리 + 승인 묻기 + 기록 |
@@ -148,7 +149,7 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 | 환경 | 확인한 것 |
 |---|---|
 | Windows 11 · Python 3.12 | 설치부터 AI 실행(15/15)까지 전부, 새 폴더에서 다시 받아 같은 결과 |
-| Linux (Ubuntu, WSL) · Python 3.14 | `--no-ai` 7/15, 시험 28개 통과 |
+| Linux (Ubuntu, WSL) · Python 3.14 | `--no-ai` 7/15, 시험 통과(당시 28개) |
 
 ## 비밀 값
 
