@@ -5,13 +5,16 @@
 """
 
 import argparse
+import hashlib
 import html
+import http.client
 import json
 import re
 import secrets
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -22,11 +25,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from coach import answers, desk, picture  # noqa: E402
+from coach import answers, desk, picture, study_table  # noqa: E402
 from coach.approvals import decide, finish_abandoned, requests  # noqa: E402
 from coach.card import korean_day  # noqa: E402
 from coach.env import load_env  # noqa: E402
 from coach.ledger import MISS  # noqa: E402
+from coach.pipeline import START_FILE  # noqa: E402
 
 PORT = 8765
 HEALTH = "learning-coach-approvals"
@@ -324,7 +328,7 @@ def render_page(runs_dir: Path, token: str, flash: str = "", error: bool = False
     rows = "".join(
         f"<tr><td>{nice_day(r.get('day'))}</td><td>{esc(r['concept_id'])} {esc(r.get('concept_name'))}</td>"
         f"<td>{VERDICT_LABEL[r['_decision']['decision']]}</td>"
-        f"<td>{esc(r['_decision'].get('applied_note') or '코치가 지금 하는 일을 마치면 반영돼요')}</td></tr>"
+        f"<td>{esc(r['_decision'].get('table') or r['_decision'].get('applied_note') or '코치가 지금 하는 일을 마치면 반영돼요')}</td></tr>"
         for r in done)
     history = (f"<h2>최근에 고른 것</h2><table><thead><tr><th>공부한 날</th><th>개념</th><th>고른 것</th>"
                f"<th>결과</th></tr></thead><tbody>{rows}</tbody></table>") if done else ""
@@ -353,6 +357,7 @@ def make_handler(runs_dir: Path, token: str, port: int):
 
     def send(run_dir: Path, kind: str, card: str, payload: dict) -> str:
         out = desk.send(run_dir, kind, card, payload)
+        study_table.push(run_dir)  # 코치가 일하는 사이에 승인해 둔 말이 있으면 실제 진행표에 쓴다
         if kind == "card_next" and payload["want"] != "skip" and not out.get("card"):
             why = ("오늘 더 만들 수 있는 카드를 다 썼어요." if out.get("capped") else
                    "새 카드가 검사를 통과하지 못해 내지 않았어요." if out.get("verify_failed") else "코치가 이번에는 새 카드를 쓰지 않았어요.")
@@ -398,7 +403,7 @@ def make_handler(runs_dir: Path, token: str, port: int):
                 return self._send(403, "forbidden", "text/plain; charset=utf-8")
             url = urllib.parse.urlparse(self.path)
             if url.path == "/health":
-                return self._send(200, HEALTH, "text/plain; charset=utf-8")
+                return self._send(200, health_of(runs_dir), "text/plain; charset=utf-8")
             if url.path == "/count":
                 waiting, _ = collect(runs_dir)
                 return self._send(200, json.dumps({"waiting": len(waiting), "busy": working.is_set(), "to": done_at[0]}), "application/json")
@@ -429,9 +434,10 @@ def make_handler(runs_dir: Path, token: str, port: int):
                 if self.path != "/decide":
                     return self._study(run_dir, get)
                 note = decide(run_dir, get("id"), get("verdict"), get("reason"), get("text"))
+                wrote = study_table.push(run_dir).get(get("id"))  # 실제 진행표에 이어진 실행이면 거기에도 쓴다
                 label = VERDICT_LABEL[get("verdict")]
-                msg = note if note.startswith(("거절", "진행표")) else f"{label} — {note}"
-                err = False
+                msg = wrote or (note if note.startswith(("거절", "진행표")) else f"{label} — {note}")
+                err = bool(wrote) and not study_table.wrote_it(wrote)
             except (ValueError, TimeoutError) as e:
                 msg, err = f"처리하지 못했어요: {e}", True
             self._go(msg=msg, **({"err": "1"} if err else {}))
@@ -467,25 +473,43 @@ def make_handler(runs_dir: Path, token: str, port: int):
     return Handler
 
 
-def already_running(port: int) -> bool:
+def health_of(runs_dir: Path) -> str:
+    """어느 폴더를 보여 주는 승인함인지 알 수 있는 이름표 (폴더 경로는 드러내지 않는다)."""
+    return f"{HEALTH} {hashlib.sha256(str(runs_dir.resolve()).encode('utf-8')).hexdigest()[:12]}"
+
+
+def running(port: int, runs_dir: Path) -> str | None:
+    """이 자리에 켜진 승인함: same(같은 폴더) / other(다른 폴더의 승인함이나 다른 프로그램) / None(비어 있음)."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as r:
-            return r.read().decode() == HEALTH
+            return "same" if r.read().decode("utf-8", errors="replace") == health_of(runs_dir) else "other"
+    except (urllib.error.HTTPError, http.client.HTTPException):  # 승인함이 아닌 다른 프로그램
+        return "other"
     except OSError:
-        return False
+        return None
+
+
+def default_runs() -> Path:
+    """내 실제 기록으로 시작한 적이 있으면 그것을, 아니면 예제를 다시 튼 결과를 보여 준다."""
+    mine = ROOT / "study" / "mine"
+    return mine if (mine / "run" / START_FILE).exists() else ROOT / "runs"
 
 
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", default=str(ROOT / "runs"), help="코치 실행 결과가 모이는 폴더")
+    ap.add_argument("--runs", default=str(default_runs()), help="코치 실행 결과가 모이는 폴더")
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않기")
     args = ap.parse_args()
     load_env()  # 서술 답을 채점하거나 새 카드를 쓸 때 AI 키가 필요하다
     url = f"http://127.0.0.1:{args.port}/"
 
-    if already_running(args.port):
+    state = running(args.port, Path(args.runs))
+    if state == "other":
+        print(f"다른 기록을 보여 주는 승인함이 {args.port}번 자리에 켜져 있어요. 그 창을 닫고 다시 열어 주세요.")
+        raise SystemExit(1)
+    if state == "same":
         print("코치 승인함이 이미 켜져 있어요. 브라우저에서 엽니다.")
         if not args.no_browser:
             webbrowser.open(url)

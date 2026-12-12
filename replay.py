@@ -185,8 +185,7 @@ def main() -> None:
         print(f"결과 폴더: {out_dir}")
         waiting = [r for r in requests(out_dir) if r["_decision"] is None]
         if waiting:
-            print(f"\n기다리는 승인 {len(waiting)}개 → 코치 승인함을 열어 주세요: python approve_server.py"
-                  " (바탕 화면에 '코치 승인함' 바로가기를 만들어 두었다면 그것을 두 번 눌러도 됩니다)")
+            print(f"\n기다리는 승인 {len(waiting)}개 → 코치 승인함을 열어 주세요: python approve_server.py --runs \"{out_dir.parent}\"")
 
 
 if __name__ == "__main__":

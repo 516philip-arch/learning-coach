@@ -19,15 +19,20 @@ def load_json(path: Path) -> dict:
 
 
 def save_json(path: Path, data: dict) -> None:
+    write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def write_atomic(path: Path, data: bytes) -> None:
     """임시 파일에 다 쓴 뒤 한 번에 바꿔 끼운다 (읽는 쪽이 반쯤 쓴 파일을 보지 않게)."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_bytes(data)
     for i in range(50):  # 윈도에서는 다른 쪽이 잠깐 열어 두면 바꿔 끼우기가 실패할 수 있다
         try:
             os.replace(tmp, path)
             return
         except PermissionError:
             if i == 49:
+                tmp.unlink(missing_ok=True)
                 raise
             time.sleep(0.02)
 
@@ -85,6 +90,11 @@ class Ledger:
     def miss_count(concept: dict) -> int:
         """놓친 퀴즈 수. 한 퀴즈에서 여러 문항을 놓쳐도 한 번으로 센다."""
         return len({h["quiz"] for h in concept["history"] if h["result"] in MISS})
+
+    def last_miss(self, cid: str) -> tuple[int, str]:
+        """마지막으로 놓친 결과의 (무게, 날짜). 놓친 적이 없으면 가장 가볍게."""
+        misses = [h for h in self.concept(cid)["history"] if h["result"] in MISS]
+        return (MISS_WEIGHT[misses[-1]["result"]], misses[-1]["date"]) if misses else (0, "")
 
     # ---- 쓰기 ----
     def mark_processed(self, event_id: str) -> None:

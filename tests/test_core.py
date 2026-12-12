@@ -1582,6 +1582,323 @@ def test_recheck_works_when_the_old_card_file_is_gone():
         assert o["decision"] == "act" and o["concept"] == "C05", o
 
 
+# ---------------------------------------------------------------- 공부 시작 (study.py · 실제 진행표)
+TABLE = """# 진행표
+
+## 아직 모르는 것
+
+놓친 것을 적는다.
+
+| 날짜 | 칸 | 내용 | 상태 |
+|---|---|---|---|
+| 2026-11-21 | 2-2 | 도장은 DNS 대답마다 찍힌다 (퀴즈 5번, 반만 맞음: "서버에") | 설명함 (2026-11-21, 채점 때) · 다시 설명함 (2026-11-22, 2-3 칸) |
+| 2026-11-24 | 2-6 | 후기란 글은 글자로 바꿔 넣는다 (퀴즈 8번 서술, 답하지 못함) | 설명함 (2026-11-24, 채점 때) |
+| 2026-11-25 | 3-1 | 지시와 자료를 나누는 장치가 없다 (퀴즈 1번, ③을 고름) | 스스로 답함 (2026-11-26, 퀴즈 2번) |
+| 2026-12-05 | 4-5 ① | 가짜 답은 첫인사에서 들통난다 (퀴즈 2번, 답하지 못함) | 설명함 (2026-12-05, 채점 때) |
+
+## 다른 부분
+
+| 2026-12-05 | 이 줄은 | 표가 아니다 (퀴즈 9번, 반만 맞음) | - |
+"""
+NEW_ROW = "| 2026-12-13 | 4-6 | 후기란 글을 글자로 바꾸는 것은 서버 몫이다 (퀴즈 3번, ①을 고름) | 설명함 (2026-12-13, 채점 때) |\r\n"
+BOOKS = {"02 인젝션.md": "C04_xss.md", "11 웹페이지.md": "C04_xss.md", "12 DNS.md": "C05_dns_poisoning.md"}
+
+
+def _my_study(d: Path):
+    """가짜 공부 폴더(진행표 + 책)와, AI 대신 정해 둔 대로 묶는 Mine. (source, 진행표 경로, 묶어 달라고 온 글들)"""
+    from coach.grouping import Group, Groups
+    from study import Mine
+
+    real = d / "real"
+    (real / "book").mkdir(parents=True)
+    for name, example in BOOKS.items():
+        (real / "book" / name).write_bytes((EX / "textbook" / example).read_bytes())
+    table = real / "progress.md"
+    table.write_bytes(TABLE.replace("\n", "\r\n").encode("utf-8"))
+    asked = []
+
+    def ask(contents, concepts, chapters):
+        asked.append(contents)
+        have = {c["name"]: c["id"] for c in concepts}
+        groups = {}
+        for n, text in enumerate(contents, 1):
+            name, chapter = (("가짜 DNS 답", "12 DNS.md") if "도장" in text or "첫인사" in text else
+                             ("글자로 바꿔 넣기", "11 웹페이지.md") if "후기란" in text else ("지시와 자료", "02 인젝션.md"))
+            groups.setdefault(name, Group(existing_id=have.get(name), name=name, missing_link="고리", chapter=chapter, rows=[])).rows.append(n)
+        return Groups(groups=list(groups.values())), {"tokens_in": 1, "tokens_out": 1, "cost_usd": 0.0}
+
+    config = {"real_study_dir": str(real), "private_words": ["홍길동"],
+              "study": {"progress_table": "progress.md", "chapters_dir": "book", "goal": "웹·인터넷 기초",
+                        "goals": [[0, "AI 보안"], [11, "웹·인터넷 기초"]]}}
+    return Mine(config, d / "home", ask), table, asked
+
+
+def _fake_judge(calls: list):
+    """후보 가운데 첫째로 카드를 내는 가짜 판단. 되돌리는 함수를 돌려준다."""
+    import coach.pipeline as pl
+
+    original = pl.judge
+
+    def fake(ledger, profile, event, situation, candidates, book_dir):
+        calls.append([c["concept_id"] for c in candidates])
+        c = ledger.concept(candidates[0]["concept_id"])
+        book = (book_dir / Path(c["textbook"]).name).read_text(encoding="utf-8")
+        quote = next(ln for ln in book.splitlines() if len(ln) > 30 and ln.endswith(".") and not ln.startswith("#"))
+        decision = Decision(action="act", concept_id=c["id"], reason="까닭", style=f"방식 {len(calls)}", title="카드 제목",
+                            scenes=_scenes(), explanation="설명", quote=quote, question="비밀 문제", answer="비밀 정답",
+                            choices=["비밀 정답", "나", "다", "라"], bundle_ids=[x["concept_id"] for x in candidates[1:]])
+        return decision, {"tokens_in": 1, "tokens_out": 1, "cost_usd": 0.0}
+
+    pl.judge = fake
+    return lambda: setattr(pl, "judge", original)
+
+
+def _at(day: int, hour: int = 14):
+    from datetime import datetime, timedelta, timezone
+    return datetime(2026, 12, day, hour, tzinfo=timezone(timedelta(hours=9)))
+
+
+def test_table_becomes_ledger():
+    """실제 진행표의 줄이 날짜 순서로 이력이 되고, 표 밖의 줄은 읽지 않는다."""
+    from study import start
+
+    with tempfile.TemporaryDirectory() as d:
+        source, table, asked = _my_study(Path(d))
+        calls = []
+        restore = _fake_judge(calls)
+        try:
+            result = start(source, source.home, _at(12))
+        finally:
+            restore()
+        ledger = Ledger(load_json(source.home / "run" / "ledger_after.json"))
+        by_name = {c["name"]: c for c in ledger.data["concepts"]}
+        dns, xss, done = by_name["가짜 DNS 답"], by_name["글자로 바꿔 넣기"], by_name["지시와 자료"]
+        assert [(h["date"], h["result"]) for h in dns["history"]] == [("2026-11-21", "반"), ("2026-12-05", "모름")]
+        assert dns["goal_tags"] == ["웹·인터넷 기초"] and done["goal_tags"] == ["AI 보안"]
+        assert done["status"] == "스스로 답함" and done["id"] not in calls[0]
+        assert xss["history"][0]["format"] == "서술" and len(asked[0]) == 4
+        assert calls == [[dns["id"], xss["id"]]], "무거운 결과·최근 것이 먼저"
+        assert dns["mentions"] == 2, "다시 놓친 12/5부터 다시 세고, 코치 카드가 한 번 더함"
+        assert result["ok"] and result["card"] and "카드 제목" in result["say"][0]
+        assert "비밀" not in " ".join(result["say"]), "문제와 정답은 대화에 내보내지 않는다"
+        assert table.read_bytes() == TABLE.replace("\n", "\r\n").encode("utf-8"), "승인 전에는 진행표를 안 고친다"
+
+
+def test_second_start_does_not_pay_again():
+    """안 푼 카드가 있으면 그 카드를, 오늘 카드를 이미 풀었으면 냈다고만 알린다. 둘 다 AI를 부르지 않는다."""
+    from coach import desk
+    from study import start
+
+    with tempfile.TemporaryDirectory() as d:
+        source, table, asked = _my_study(Path(d))
+        calls = []
+        restore = _fake_judge(calls)
+        run = source.home / "run"
+        try:
+            start(source, source.home, _at(12))
+            again, next_day = start(source, source.home, _at(12, 18)), start(source, source.home, _at(13))
+            assert again["card"] and next_day["card"] and "안 푼 카드" in next_day["say"][0] and len(calls) == 1
+            desk.send(run, "card_answer", desk.cards(run)[0]["card"], {"choice": 1}, now=_at(13, 15))
+            table.write_bytes(table.read_bytes().replace("\r\n\r\n## 다른".encode(), ("\r\n" + NEW_ROW + "\r\n## 다른").encode("utf-8")))
+            result = start(source, source.home, _at(13, 16))
+            assert result["card"] and len(calls) == 2, "어제 낸 카드를 풀었고 오늘 문제는 아직이라 새 카드가 나온다"
+            assert [len(a) for a in asked] == [4, 1], "새로 생긴 줄만 묶는다"
+            ledger = Ledger(load_json(run / "ledger_after.json"))
+            xss = next(c for c in ledger.data["concepts"] if c["name"] == "글자로 바꿔 넣기")
+            assert [h["result"] for h in xss["history"]] == ["모름", "틀림"] and calls[1] == [xss["id"]]
+            desk.send(run, "card_answer", desk.cards(run)[0]["card"], {"choice": 1}, now=_at(13, 17))
+            result = start(source, source.home, _at(13, 18))
+            assert result["ok"] and not result["card"] and len(calls) == 2, result
+            dns_again = start(source, source.home, _at(16))
+            assert "다시 확인" in dns_again["say"][0] and "카드 제목" not in " ".join(dns_again["say"])
+        finally:
+            restore()
+
+
+def test_approval_writes_one_cell_of_the_real_table():
+    """승인하면 그 개념의 가장 최근 줄 상태 칸 끝에만 한 번 덧붙고, 쓰기 전 판이 남는다. 줄바꿈 모양도 그대로."""
+    from coach import approvals, study_table
+    from study import start
+
+    for verdict, text, want in (("approve", None, "다시 설명함 (2026-12-12, 코치)"),
+                                ("edit", "한 번 더 봄 | 12/12\n그림으로", "한 번 더 봄 / 12/12 그림으로"), ("reject", None, None)):
+        with tempfile.TemporaryDirectory() as d:
+            source, table, _ = _my_study(Path(d))
+            restore, run, before = _fake_judge([]), source.home / "run", table.read_bytes()
+            try:
+                start(source, source.home, _at(12))
+            finally:
+                restore()
+            req = approvals.requests(run)[0]
+            approvals.decide(run, req["id"], verdict, None, text)
+            notes = [study_table.push(run), study_table.push(run)]
+            after = table.read_bytes()
+            if want is None:
+                assert after == before and notes == [{}, {}]
+                continue
+            assert after == before.replace("설명함 (2026-12-05, 채점 때) |".encode("utf-8"),
+                                           f"설명함 (2026-12-05, 채점 때) · {want} |".encode("utf-8")), want
+            assert "4-5 ①" in notes[0][req["id"]] and want in notes[0][req["id"]] and notes[1] == {}
+            assert [p.read_bytes() for p in (source.home / "backup").iterdir()] == [before]
+            rows = study_table.keyed(study_table.parse_table(after.decode("utf-8")))
+            assert len(rows) == 4 and len(study_table.explanations_from_status(rows["2026-12-05 4-5 ① 2번"]["status"])) == 1
+
+
+def test_table_write_refuses_when_unsure():
+    """같은 줄이 둘이거나 줄이 사라졌으면 쓰지 않고 까닭을 알린다. 같은 말은 두 번 쓰지 않는다."""
+    from coach.study_table import append_status
+
+    key, line = "2026-12-05 4-5 ① 2번", next(ln for ln in TABLE.splitlines() if "4-5 ①" in ln)
+    for md, why in ((TABLE.replace(line, line + "\n" + line), "여러 개"), (TABLE.replace(line + "\n", ""), "찾지 못함")):
+        try:
+            append_status(md, key, "설명함 (2026-12-12, 코치)")
+        except ValueError as e:
+            assert why in str(e), e
+        else:
+            raise AssertionError(why)
+    once, said = append_status(TABLE, key, "설명함 (2026-12-12, 코치)")
+    assert once != TABLE and said == "다시 설명함 (2026-12-12, 코치)"
+    assert append_status(once, key, "설명함 (2026-12-12, 코치)") == (once, said)
+
+
+def test_bad_groups_wait_for_the_next_start():
+    """AI가 잘못 묶은 줄(없는 장, 없는 개념, 두 개념에 걸침, 빠뜨림)은 장부에 넣지 않고 다음에 다시 본다."""
+    from coach.grouping import Group, Groups, place
+
+    def group(rows, chapter="12 DNS.md", existing=None):
+        return Group(existing_id=existing, name="이름", missing_link="고리", chapter=chapter, rows=rows)
+
+    ledger = Ledger({"concepts": []})
+    groups = Groups(groups=[group([1, 2]), group([2, 3]), group([4], chapter="없는 장.md"), group([5], existing="R77"), group([99])])
+    placed, problems = place(ledger, ["a", "b", "c", "d", "e", "f"], groups, ["12 DNS.md"], lambda c: ["웹"])
+    assert placed == {"a": "R01", "c": "R02"} and [c["id"] for c in ledger.data["concepts"]] == ["R01", "R02"]
+    assert "4줄은" in problems[-1], problems
+
+
+def test_failed_judgement_keeps_the_grouping():
+    """카드를 못 만들어도 묶은 것은 남아, 다시 부를 때 같은 줄을 또 묶지 않는다."""
+    import coach.pipeline as pl
+    from study import start
+
+    with tempfile.TemporaryDirectory() as d:
+        source, _, asked = _my_study(Path(d))
+        original = pl.judge
+
+        def broken(*_):
+            raise RuntimeError("AI가 대답하지 않음")
+
+        pl.judge = broken
+        try:
+            failed = start(source, source.home, _at(12))
+        finally:
+            pl.judge = original
+        restore = _fake_judge([])
+        try:
+            result = start(source, source.home, _at(12, 15))
+        finally:
+            restore()
+        assert not failed["ok"] and result["card"] and len(asked) == 1
+
+
+def test_quiet_bundle_does_not_block_other_concepts():
+    """묶음에 조용히 있을 개념만 남으면, 공부를 시작할 때 나머지 개념에서 고른다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore, _ = _study_coach(Path(d))
+        try:
+            quiet = coach.ledger.concept("C04")
+            quiet["mentions"] = coach.profile["limits"]["max_mentions_per_concept"]
+            coach.ledger.data["bundle"] = [{"concept_id": "C04", "since": "2026-11-23", "reason": "미룸"}]
+            o = coach.handle({"event_id": "S1", "type": "study_start", "at": DAY1, "payload": {}})
+        finally:
+            restore()
+        assert any(g["concept"] != "C04" and g["verdict"] == "candidate" for g in o["gate"]), o
+
+
+def test_example_start_works_without_my_settings():
+    """예제 기록으로도 시작할 수 있고, 이어진 진행표가 없으니 아무 파일에도 쓰지 않는다."""
+    from coach import study_table
+    from study import Example, start
+
+    with tempfile.TemporaryDirectory() as d:
+        restore = _fake_judge([])
+        try:
+            result = start(Example(), Path(d), _at(12))
+        finally:
+            restore()
+        assert result["ok"] and result["card"] and study_table.push(Path(d) / "run") == {}
+
+
+def test_book_copy_drops_footnotes():
+    from study import without_notes
+
+    text = "이름을 주소로 바꿔요.[^1] 주소록이에요.[^12]\n\n[^1]: 출처 https://a.example\n    이어진 줄\n[^12]: 출처 둘\n\n다음 문단이에요.\n"
+    assert without_notes(text) == "이름을 주소로 바꿔요. 주소록이에요.\n\n\n다음 문단이에요.\n"
+
+
+def test_one_solved_row_does_not_close_the_concept():
+    """같은 날 놓친 문항이 둘이면 둘 다 풀려야 개념이 해결된다."""
+    from coach import study_table
+
+    row = "| 2026-12-05 | 4-5 | 내용 (퀴즈 {}번, 반만 맞음) | {} |"
+    told, solved = "설명함 (2026-12-05, 채점 때)", "스스로 답함 (2026-12-08)"
+    ledger = Ledger({"concepts": [{"id": "R01", "name": "이름", "history": [], "explanations": [], "status": "모름", "mentions": 0}]})
+    placed = {"2026-12-05 4-5 6번": "R01", "2026-12-05 4-5 7번": "R01"}
+    for six, seven, want in ((told, told, "설명함"), (told, f"{told} · {solved}", "설명함"), (solved, solved, "스스로 답함")):
+        md = "\n".join(["## 아직 모르는 것", row.format(6, six), row.format(7, seven)])
+        study_table.sync(ledger, study_table.keyed(study_table.parse_table(md)), placed, False)
+        assert ledger.concept("R01")["status"] == want, (six, seven)
+
+
+def test_edited_words_are_not_counted_as_new_explanations():
+    """고쳐서 승인한 말에 '코치'가 없어도 Claude의 새 설명으로 세지 않는다. '못'이 들어 있어도 쓴 것은 쓴 것이다."""
+    from coach import approvals, study_table
+    from study import start
+
+    with tempfile.TemporaryDirectory() as d:
+        source, table, _ = _my_study(Path(d))
+        restore, run = _fake_judge([]), source.home / "run"
+        try:
+            start(source, source.home, _at(12))
+        finally:
+            restore()
+        req = approvals.requests(run)[0]
+        approvals.decide(run, req["id"], "edit", None, "설명함 (2026-12-12, 아직 못 외움)")
+        note = study_table.push(run)[req["id"]]
+        assert study_table.wrote_it(note) and not study_table.wrote_it("진행표에는 쓰지 못함 (까닭)")
+        ledger = Ledger(load_json(run / "ledger_after.json"))
+        before = ledger.concept(req["concept_id"])["mentions"]
+        rows = study_table.keyed(study_table.parse_table(table.read_bytes().decode("utf-8")))
+        study_table.sync(ledger, rows, {}, False, study_table.written(run))
+        assert ledger.concept(req["concept_id"])["mentions"] == before
+
+
+def test_grouping_failure_still_gives_a_card():
+    """새 줄을 못 묶은 날도 이미 아는 개념으로 카드를 내고, 새 줄은 다음에 다시 본다."""
+    from coach import desk
+    from study import start
+
+    with tempfile.TemporaryDirectory() as d:
+        source, table, asked = _my_study(Path(d))
+        restore, run, ask = _fake_judge([]), source.home / "run", source.ask
+
+        def broken(*_):
+            raise RuntimeError("모양이 다름")
+
+        try:
+            start(source, source.home, _at(12))
+            desk.send(run, "card_answer", desk.cards(run)[0]["card"], {"choice": 1}, now=_at(12, 15))
+            table.write_bytes(table.read_bytes().replace("\r\n\r\n## 다른".encode(), ("\r\n" + NEW_ROW + "\r\n## 다른").encode("utf-8")))
+            source.ask = broken
+            result = start(source, source.home, _at(13))
+            assert result["card"] and "묶지 못해" in " ".join(result["say"]), result
+            desk.send(run, "card_answer", desk.cards(run)[0]["card"], {"choice": 2}, now=_at(13, 15))
+            source.ask = ask
+            start(source, source.home, _at(14))
+            assert len(asked[-1]) == 1
+        finally:
+            restore()
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]

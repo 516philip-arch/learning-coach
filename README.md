@@ -26,7 +26,7 @@ python -m venv .venv
 .venv\Scripts\python replay.py --no-ai        # ② 키 없이 바로 됨
 copy .env.example .env                        # ③ .env 를 열어 ANTHROPIC_API_KEY 를 넣고
 .venv\Scripts\python replay.py                # ③ 예제 사건 18개를 AI 판단으로 다시 틀기
-.venv\Scripts\python tests\test_core.py       # 핵심 규칙 시험 74개 (비용 없음)
+.venv\Scripts\python tests\test_core.py       # 핵심 규칙 시험 86개 (비용 없음)
 ```
 
 ### Mac / Linux (터미널)
@@ -40,7 +40,7 @@ python3 -m venv .venv                         # Ubuntu에서 실패하면: sudo 
 .venv/bin/python replay.py --no-ai            # ② 키 없이 바로 됨
 cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_API_KEY 를 넣고
 .venv/bin/python replay.py                    # ③ 예제 사건 18개를 AI 판단으로 다시 틀기
-.venv/bin/python tests/test_core.py           # 핵심 규칙 시험 74개 (비용 없음)
+.venv/bin/python tests/test_core.py           # 핵심 규칙 시험 86개 (비용 없음)
 ```
 
 ### 이렇게 나오면 정상
@@ -86,6 +86,19 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 | 10 | 사흘 뒤 공부 시작 | 설명을 접어 두고 새 문제부터. 또 맞히면 그제야 '스스로 답함'을 승인받아 씀 | `E17` · `E18` |
 
 `E09` ~ `E13` 은 시연에는 나오지 않고 판단 채점에만 쓰는 사례입니다.
+
+## 「공부 시작해 줘」로 써 보기
+
+다시 틀기(`replay.py`)가 정해 둔 사건을 차례로 넣는 시연이라면, 이것은 실제로 쓰는 방법입니다.
+
+1. 이 폴더를 Claude Code로 열고 **「공부 시작해 줘」** 라고 말합니다. [`CLAUDE.md`](CLAUDE.md)가 Claude에게 코치를 부르는 방법을 알려 줍니다.
+   직접 부르려면 `.venv\Scripts\python study.py start` (Mac / Linux: `.venv/bin/python study.py start`).
+2. 1~2분 뒤 오늘의 복습 카드가 한 장 나오고 코치 승인함이 열립니다. 대화에는 카드 제목만 나오고 문제와 정답은 나오지 않습니다.
+3. 카드를 풀면 답이 남고, 다음에 「공부 시작해 줘」라고 하면 이어서 합니다(`study/` 폴더 하나를 계속 이어 씀).
+   안 푼 카드가 있거나 오늘 카드를 이미 냈으면 AI를 부르지 않습니다(비용 없음).
+
+만든 사람은 같은 명령을 자기 공부 폴더에 이어 씁니다(`--mine`). 손으로 적은 '아직 모르는 것' 표의 새 줄을 AI가 개념으로 묶고 코드가 확인한 뒤,
+승인받은 말만 그 표의 해당 줄 끝에 덧붙입니다. 실제 경로와 기록은 저장소에 없습니다.
 
 ## 카드 답 돌려받기
 
@@ -144,6 +157,9 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 | `coach/pipeline.py` | 사건 하나를 위 순서대로 처리 + 승인 묻기 + 기록 |
 | `coach/approvals.py` | 기다리는 승인: 물을 것 남기기 · 결정 반영(정확히 한 번) |
 | `approve_server.py` | 코치 승인함 화면: 카드 풀기 · 승인 (파이썬 기본 기능만 사용) |
+| `study.py` | 공부 시작: 오늘의 카드 한 장을 만들고 승인함을 엶. 실행 하나를 날마다 이어 씀 |
+| `coach/study_table.py` | 손으로 적은 진행표를 읽어 장부에 넣고, 승인받은 말을 그 표에 덧붙임 |
+| `coach/grouping.py` | 진행표의 새 줄을 AI가 개념으로 묶고 코드가 확인 |
 | `replay.py` | 예제 사건 다시 틀기 + `expected.json` 과 자동 채점 |
 | `tools/cost_report.py` | 돌린 기록으로 비용 리포트 만들기 |
 | `tools/export_records.py` | 돌린 기록에서 제출용 핵심 실행 기록 7건(`records/`) 뽑기 |

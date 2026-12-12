@@ -8,6 +8,7 @@ local_config.json
 
 # 실행 결과
 runs/
+study/
 out/
 
 # 파이썬

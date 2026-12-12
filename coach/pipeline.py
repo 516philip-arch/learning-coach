@@ -232,6 +232,9 @@ class Coach:
             return
         bundle = self.ledger.bundle_ids()
         pool = bundle or [c["id"] for c in self.ledger.open_concepts()]
+        if bundle and not any(gate.triage_concept(self.ledger, self.profile, cid)[0] == "candidate" for cid in bundle):
+            # 묶음이 모두 조용히 있을 것뿐이면, 날마다 그것만 보고 멈추지 않게 나머지 개념도 본다
+            pool, bundle = bundle + [c["id"] for c in self.ledger.open_concepts() if c["id"] not in bundle], []
         situation = (f"공부 시작. 마지막 공부 {last}, {off}일 쉬고 돌아옴." if off else f"공부 시작. 마지막 공부 {last}.")
         situation += " 미뤄 둔 묶음에서 고른다." if bundle else " 아직 해결 안 된 개념 중에서 복습할 것을 고른다."
         self._review(event, out, pool, situation)
@@ -397,6 +400,12 @@ class Coach:
             for cid in rest:
                 out["gate"].append({"concept": cid, "verdict": "later", "why": "지금 목표와 맞지 않아 뒤로"})
             candidates = [c for c in candidates if c["concept_id"] in match]
+        limit = self.profile["limits"].get("candidates_per_review")
+        if limit and len(candidates) > limit:  # 실제 진행표는 개념이 많다 → 무거운 결과·최근 것부터 몇 개만 AI에 넘긴다 (비용)
+            candidates.sort(key=lambda c: self.ledger.last_miss(c["concept_id"]), reverse=True)
+            for c in candidates[limit:]:
+                out["gate"].append({"concept": c["concept_id"], "verdict": "later", "why": f"이번에는 {limit}개까지만 봄"})
+            candidates = candidates[:limit]
         if not candidates:
             out["decision"] = "silent"
             return

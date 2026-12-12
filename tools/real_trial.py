@@ -30,54 +30,14 @@ from coach.env import ROOT, load_env  # noqa: E402
 from coach.ledger import MISS, Ledger, load_json, save_json  # noqa: E402
 from coach.pipeline import Coach  # noqa: E402
 from coach.redact import SECRET_PATTERNS, find_hidden_instructions, redact  # noqa: E402
+from coach.study_table import explanations_from_status, parse_table, row_result  # noqa: E402
 
 KST = "+09:00"
 
 
 # ---------------------------------------------------------------- 진행표 → 장부
-def parse_table(md: str) -> list[dict]:
-    """'아직 모르는 것' 표의 줄을 읽는다."""
-    part = md.split("## 아직 모르는 것", 1)[1]
-    rows = []
-    for line in part.splitlines():
-        if not re.match(r"^\| 20\d\d-", line):
-            if rows and line.startswith("## "):
-                break
-            continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) < 4:
-            continue
-        date, cell, content, status = cells[0], cells[1], " | ".join(cells[2:-1]), cells[-1]
-        rows.append({"date": date, "cell": cell, "content": content, "status": status, "raw": line})
-    return rows
-
-
-def row_result(content: str) -> tuple[str | None, str | None]:
-    """줄 끝 괄호에서 (퀴즈 번호, 결과)를 읽는다. 결과는 장부 말(반/틀림/모름)로."""
-    m = re.findall(r"\(([^()]*(?:\([^()]*\))?[^()]*)\)\s*$", content)
-    tail = m[-1] if m else content
-    no = re.search(r"(\d+)번", tail)
-    if "반만 맞음" in tail:
-        res = "반"
-    elif re.search(r"답하지 못함|기억 못 함|모르", tail):
-        res = "모름"
-    elif re.search(r"고름", tail):
-        res = "틀림"
-    else:
-        res = None
-    return (no.group(1) if no else None), res
-
-
 def match_concepts(row: dict, concepts: list[dict]) -> list[str]:
     return [c["id"] for c in concepts if any(k in row["content"] for k in c["keywords"])]
-
-
-def explanations_from_status(status: str) -> list[dict]:
-    """'설명함 (2026-11-21, 채점 때) · 다시 설명함 (2026-11-22, …)' → 설명 기록. 방식은 기록에 없다."""
-    out = []
-    for m in re.finditer(r"(다시 )?설명함 \((20\d\d-\d\d-\d\d)", status):
-        out.append({"date": m.group(2), "style": "채점 때 설명 (방식 기록 없음)", "by": "Claude"})
-    return out
 
 
 def build_ledger(rows: list[dict], cfg: dict, before: str) -> tuple[dict, list[dict], list[str]]:

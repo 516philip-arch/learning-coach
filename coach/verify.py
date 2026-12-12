@@ -107,6 +107,8 @@ def check(decision: Decision, ledger: Ledger, candidates: list[dict], textbook_d
         book = (textbook_dir / Path(concept["textbook"]).name).read_text(encoding="utf-8")
         if not quote_in_book(decision.quote, book):
             problems.append(f"근거 문장이 교재 한 줄 안에 그대로 없거나 너무 짧음: {decision.quote!r}")
+        elif "[가린" in decision.quote:  # 비밀 값 모양을 가린 자리가 든 문장은 카드에 그대로 보여 줄 수 없다
+            problems.append(f"근거 문장에 가린 곳이 있음: {decision.quote!r}")
         elif not whole_sentence(decision.quote, book):
             problems.append(f"근거가 문장 중간에서 잘림: {decision.quote!r}")
 
