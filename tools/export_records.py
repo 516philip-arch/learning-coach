@@ -247,6 +247,8 @@ def main() -> None:
             if log.get("card"):
                 src = run_dir / "cards" / Path(log["card"].replace("\\", "/")).name
                 shutil.copy2(src, build / "cards" / src.name)
+                if src.with_suffix(".svg").exists():  # 카드 그림
+                    shutil.copy2(src.with_suffix(".svg"), build / "cards" / src.with_suffix(".svg").name)
             costs += log.get("ai", {}).get("cost_usd", 0)
             body += section_for_event(path, log, names, run_dir, raw_name)
         (build / fname).write_text("\n".join(body), encoding="utf-8")
@@ -275,7 +277,7 @@ def main() -> None:
         "## 직접 다시 만들기",
         "",
         "```",
-        "python replay.py --out runs/mine          # AI까지 한 번 (약 $0.30)",
+        "python replay.py --out runs/mine          # AI까지 한 번 (약 $0.50)",
         "python tools/export_records.py runs/mine  # 이 폴더(records/)를 새로 만듦",
         "```",
         "",

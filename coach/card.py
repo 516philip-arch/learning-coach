@@ -1,49 +1,85 @@
-"""복습 카드: 바로 쓸 수 있는 결과 한 장 (마크다운)."""
+"""복습 카드: 바로 쓸 수 있는 결과 한 장 (마크다운 + 세 컷 그림)."""
 
+import re
 from pathlib import PurePosixPath
+from urllib.parse import quote
 
+from . import picture
 from .judge import Decision
+from .ledger import MISS
 
 
 # 카드를 낸 뒤 퀴즈 결과가 고쳐져, 놓친 것이 아니게 된 카드의 맨 위에 붙이는 말
 RETIRED = "> **이 카드는 풀지 않아도 됩니다.** 카드를 낸 뒤 퀴즈 결과가 고쳐졌고, 그 퀴즈에서는 놓친 것이 아니었습니다.\n\n"
 
 
-def render(decision: Decision, concept: dict, fmt: str, event: dict) -> str:
-    lines = [
-        f"# 오늘의 복습 — {concept['name']}",
+COUNT = {2: "두", 3: "세", 4: "네"}
+
+
+def why_now(concept: dict) -> str:
+    """카드 첫 줄: 왜 이 카드가 왔는지. AI가 쓴 자세한 이유(reason)는 번호와 후보 이야기라 기록에만 남긴다."""
+    missed = {}  # 퀴즈마다 한 번씩 (한 퀴즈에서 여러 문항을 놓쳐도 하나)
+    for h in concept.get("history", []):
+        if h["result"] in MISS:
+            missed[h["quiz"]] = h["date"]
+    if not missed:
+        return "오늘 다시 보면 좋은 내용이에요."
+    if len(missed) == 1:
+        _, month, day = next(iter(missed.values())).split("-")
+        return f"{int(month)}월 {int(day)}일 퀴즈에서 막힌 내용이에요."
+    return f"지난 퀴즈 {COUNT.get(len(missed), len(missed))} 번에서 막힌 내용이에요."
+
+
+def drawing(decision: Decision) -> tuple[str | None, list[str]]:
+    """(그림 SVG, 그리지 못한 까닭). 그림을 못 그려도 글은 있으니 카드는 낸다."""
+    scenes = [s.model_dump() for s in decision.scenes]
+    why = picture.problems(scenes)
+    return (None, why) if why else (picture.draw(scenes), [])
+
+
+def _md(text: str | None) -> str:
+    """<script> 같은 글자가 카드에서 사라지지 않게 글자로 바꾼다 (`코드` 표시 안은 이미 글자로 보이니 그대로)."""
+    return re.sub(r"(`[^`]*`)|<(?=[A-Za-z/!?])", lambda m: m.group(1) or "&lt;", text or "")
+
+
+def render(decision: Decision, concept: dict, fmt: str, event: dict, image: str | None = None) -> str:
+    """image = 카드 옆에 저장한 그림 파일 이름 (그림이 없으면 None)."""
+    lines = [f"# 오늘의 복습: {_md(decision.title or concept['name'])}", "", why_now(concept), ""]
+    style = re.sub(r"\s*\(.*\)\s*$", "", decision.style or "") or decision.style
+    lines += [f"## 다시 설명할게요 ({_md(style)})", ""]
+    if image:
+        alt = re.sub(r"[\[\]\n]", " ", picture.describe([s.model_dump() for s in decision.scenes]))
+        lines += [f"![{_md(alt)}]({quote(image)})", ""]
+    if decision.scenes:
+        lines += [f"{i}. {_md(' '.join(s.caption.split()))}" for i, s in enumerate(decision.scenes, 1)] + [""]
+    lines += [
+        _md(decision.explanation),
         "",
-        f"**왜 지금?** {decision.reason}",
-        "",
-        f"## 설명 다시 듣기 ({decision.style})",
-        "",
-        decision.explanation or "",
-        "",
-        f"> {decision.quote}",
-        # AI가 파일 이름 앞에 폴더(/, textbook/)를 붙여 올 때가 있어 이름만 보여 줌
-        f"> — 교재 `{PurePosixPath((decision.quote_file or concept['textbook']).replace(chr(92), '/')).name}`",
+        f"> {_md(decision.quote)}",
         "",
         f"## 문제 하나 ({fmt})",
         "",
-        decision.question or "",
+        _md(decision.question),
         "",
     ]
     if decision.choices:
-        lines += [f"{i}. {c}" for i, c in enumerate(decision.choices, 1)] + [""]
+        lines += [f"{i}. {_md(c)}" for i, c in enumerate(decision.choices, 1)] + [""]
     lines += [
         "<details><summary>정답 보기</summary>",
         "",
-        decision.answer or "",
+        _md(decision.answer),
         "",
         "</details>",
         "",
         "## 다음에 할 것 (하나 고르기)",
         "",
-        "- [ ] 그림으로 다시 설명해 줘",
+        "- [ ] 더 쉬운 말로 다시",
         "- [ ] 다른 예로 다시",
         "- [ ] 이해했어, 넘어가기",
         "",
-        f"<sub>사건 {event['event_id']} · {event['at']}</sub>",
+        # 근거 문장의 출처. AI가 파일 이름 앞에 폴더(/, textbook/)를 붙여 올 때가 있어 이름만 보여 줌
+        f"<sub>교재 `{PurePosixPath((decision.quote_file or concept['textbook']).replace(chr(92), '/')).name}` · "
+        f"사건 {event['event_id']} · {event['at']}</sub>",
         "",
     ]
     return "\n".join(lines)

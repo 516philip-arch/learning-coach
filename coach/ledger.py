@@ -130,9 +130,10 @@ class Ledger:
         self.data["daily"].setdefault(day, {}).setdefault("questions", 0)
         self.data["daily"][day]["questions"] += 1
 
-    def record_explanation(self, cid: str, day: str, style: str) -> None:
+    def record_explanation(self, cid: str, day: str, style: str, about: str | None = None) -> None:
+        """about = 그날 카드가 다룬 이야기. 빠진 고리가 둘일 때 다음 카드가 남은 쪽을 고르게 한다."""
         c = self.concept(cid)
-        c["explanations"].append({"date": day, "style": style, "by": "코치"})
+        c["explanations"].append({"date": day, "style": style, "by": "코치", **({"about": about} if about else {})})
         c["mentions"] += 1
 
     def add_to_bundle(self, cid: str, day: str, reason: str, quiz: str | None = None) -> None:

@@ -13,7 +13,7 @@
 
 ## 돌려 보기
 
-Python 3.11 이상이 필요합니다. 순서: ① 받기·설치 → ② AI 없이(키·비용 없음) → ③ AI로(키 필요, 한 번 약 $0.26).
+Python 3.11 이상이 필요합니다. 순서: ① 받기·설치 → ② AI 없이(키·비용 없음) → ③ AI로(키 필요, 한 번 약 $0.50).
 git이 없으면 이 페이지의 **Code → Download ZIP** 으로 받아 압축을 푼 폴더에서 `python -m venv` 줄부터 하면 됩니다.
 
 ### Windows (PowerShell)
@@ -26,7 +26,7 @@ python -m venv .venv
 .venv\Scripts\python replay.py --no-ai        # ② 키 없이 바로 됨
 copy .env.example .env                        # ③ .env 를 열어 ANTHROPIC_API_KEY 를 넣고
 .venv\Scripts\python replay.py                # ③ 예제 사건 13개를 AI 판단으로 다시 틀기
-.venv\Scripts\python tests\test_core.py       # 핵심 규칙 시험 51개 (비용 없음)
+.venv\Scripts\python tests\test_core.py       # 핵심 규칙 시험 59개 (비용 없음)
 ```
 
 ### Mac / Linux (터미널)
@@ -40,7 +40,7 @@ python3 -m venv .venv                         # Ubuntu에서 실패하면: sudo 
 .venv/bin/python replay.py --no-ai            # ② 키 없이 바로 됨
 cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_API_KEY 를 넣고
 .venv/bin/python replay.py                    # ③ 예제 사건 13개를 AI 판단으로 다시 틀기
-.venv/bin/python tests/test_core.py           # 핵심 규칙 시험 51개 (비용 없음)
+.venv/bin/python tests/test_core.py           # 핵심 규칙 시험 59개 (비용 없음)
 ```
 
 ### 이렇게 나오면 정상
@@ -49,14 +49,14 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 |---|---|
 | `replay.py --no-ai` | `판단 채점: 7/15 맞음 (끼어들어야 함 0/6 · 끼어들지 말아야 함 7/9)` — 설명과 문제를 쓸 AI가 없어 카드가 나가지 않으므로, 맨 끝 채점표의 **틀림** 8줄과 '검증 실패' 메모는 정상입니다 |
 | `replay.py` | `판단 채점: 15/15 맞음` — 같은 예제로 5번 돌려 5번 모두 15/15 |
-| `tests/test_core.py` | `51개 모두 통과` |
+| `tests/test_core.py` | `59개 모두 통과` |
 
 결과는 `runs/<시각>/` 에 남습니다.
 
 | 파일 | 내용 |
 |---|---|
 | `summary.md` | 사건별 결정 · 판단 채점표 · 비용 (먼저 이것을 보세요) |
-| `cards/` | 코치가 만든 복습 카드 (교재 인용 + 설명 방식 + 문제 1개) |
+| `cards/` | 코치가 만든 복습 카드 (세 컷 그림 + 설명 + 교재 인용 + 문제 1개) |
 | `log.jsonl` | 사건마다 입력 → 거름망 판단 → AI 도구 호출 → 결정과 이유 → 승인 결정 |
 | `ledger_after.json` · `progress.md` | 끝난 뒤의 장부와 진행표 |
 
@@ -108,8 +108,8 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 ## 비용과 모델
 
 - 기본 모델은 `claude-opus-5-5` 입니다. `.env` 에 `COACH_MODEL=` 로 바꿀 수 있습니다(바꾸면 판단 채점부터 다시 확인해야 합니다).
-- 예제 13사건 한 번에 약 $0.26. 거름망이 13개 중 7개를 AI 없이 처리하고, AI 판단은 6번입니다.
-- 자세한 숫자: [`docs/cost_report.md`](docs/cost_report.md) — `tools/cost_report.py` 가 돌린 기록으로 만듭니다(비용 없음).
+- 예제 13사건 한 번에 약 $0.50 (컷 그림을 넣은 뒤 세 번 돌려 $0.44~0.53). 거름망이 13개 중 7개를 AI 없이 처리하고, AI 판단은 6번입니다.
+- 자세한 숫자: [`docs/cost_report.md`](docs/cost_report.md) — `tools/cost_report.py` 가 돌린 기록으로 만듭니다(비용 없음). 지금 리포트는 컷 그림을 넣기 전 실행의 숫자입니다.
 
 ## 구조
 
@@ -121,6 +121,7 @@ cp .env.example .env                          # ③ .env 를 열어 ANTHROPIC_AP
 | `coach/judge.py` | Deep Agents 판단: 읽기 전용 도구로 장부·교재를 찾아 읽고 지금/묶음/침묵을 정한 뒤, 다시 설명하는 글과 문제를 씀 |
 | `coach/verify.py` | 검증: 근거 문장이 교재에 그대로 있나, 설명 방식 이름이 바뀌었나, 문제 형식, 빈칸·보기에 없는 정답 |
 | `coach/card.py` | 복습 카드 한 장 |
+| `coach/picture.py` | 카드의 세 컷 그림: AI가 정한 컷 내용을 코드가 그림(SVG)으로 그림 |
 | `coach/redact.py` | 비밀 값 가리기 · 숨은 지시 찾기 |
 | `coach/pipeline.py` | 사건 하나를 위 순서대로 처리 + 승인 묻기 + 기록 |
 | `coach/approvals.py` | 기다리는 승인: 물을 것 남기기 · 결정 반영(정확히 한 번) |

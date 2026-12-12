@@ -93,7 +93,8 @@ class Coach:
         """이 사건 번호로 만든 카드와, 아직 답하지 않은 승인 요청 파일들."""
         mine = {self.out_dir / c["file"] for c in self.ledger.data["cards"] if c["event"] == event_id}
         mine |= {p for c in self.ledger.data["concepts"]
-                 for p in (self.out_dir / "cards").glob(f"{glob.escape(event_id)}_{c['id']}*.md")}
+                 for ext in ("md", "svg")  # 카드 글과 카드 그림
+                 for p in (self.out_dir / "cards").glob(f"{glob.escape(event_id)}_{c['id']}*.{ext}")}
         return mine | {self.out_dir / approvals.APPROVAL_DIR / f"{r['id']}.json"
                        for r in approvals.requests(self.out_dir)
                        if r["event_id"] == event_id and r["_decision"] is None}
@@ -343,20 +344,27 @@ class Coach:
 
         cand = next(c for c in candidates if c["concept_id"] == chosen)
         concept = self.ledger.concept(chosen)
-        card_md = card.render(decision, concept, cand["format"], event)
+        svg, no_picture = card.drawing(decision)
+        if svg is None:
+            out["notes"].append(f"카드 그림을 그리지 못해 글만 냄 ({' · '.join(no_picture)})")
         card_path, n = self.out_dir / "cards" / f"{event['event_id']}_{chosen}.md", 1
         sent = {c["file"] for c in self.ledger.data["cards"]}
         while card_path.relative_to(self.out_dir).as_posix() in sent:  # 정정이 거듭돼 같은 사건·개념으로 카드가 또 나옴 → 앞 카드를 덮어쓰지 않는다
             n += 1
             card_path = card_path.with_name(f"{event['event_id']}_{chosen}-{n}.md")
-        card_path.write_text(card_md, encoding="utf-8")
+        image = card_path.with_suffix(".svg")
+        if svg:
+            image.write_text(svg, encoding="utf-8")
+        else:  # 앞서 실패한 처리가 남긴 그림이 이 카드의 것처럼 보이지 않게
+            image.unlink(missing_ok=True)
+        card_path.write_text(card.render(decision, concept, cand["format"], event, image.name if svg else None), encoding="utf-8")
         grounds = quiz_log.evidence(self.ledger, chosen, quiz)
         if grounds:
             self.ledger.data["cards"].append({"file": card_path.relative_to(self.out_dir).as_posix(),
                                               "event": event["event_id"], "concept_id": chosen, "quizzes": grounds})
 
         self.ledger.count_question(day)
-        self.ledger.record_explanation(chosen, day, decision.style)
+        self.ledger.record_explanation(chosen, day, decision.style, decision.title)
         self.ledger.remove_from_bundle(chosen)
         out.update(decision="act", concept=chosen, format=cand["format"],
                    card=str(card_path.relative_to(self.out_dir)))
@@ -368,8 +376,9 @@ class Coach:
         context = {"day": day, "event_at": event["at"], "concept_name": concept["name"],
                    "before": self.progress[cid], "after": approvals.written_text(day),
                    "card": out.get("card"), "format": fmt,
+                   "scenes": [s.model_dump() for s in decision.scenes],
                    **{k: getattr(decision, k) for k in
-                      ("reason", "style", "explanation", "quote", "quote_file", "question", "choices", "answer")}}
+                      ("reason", "style", "title", "explanation", "quote", "quote_file", "question", "choices", "answer")}}
         verdict, reason, *rest = self.approver(event["event_id"], PROGRESS_ACTION, cid, context)
         text = rest[0] if rest else None
         out["approval"] = {"action": PROGRESS_ACTION, "concept": cid, "decision": verdict, "reason": reason}

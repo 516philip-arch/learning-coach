@@ -121,6 +121,8 @@ def check(decision: Decision, ledger: Ledger, candidates: list[dict], textbook_d
     for value, name in [(decision.explanation, "설명"), (decision.question, "문제"), (decision.answer, "정답")]:
         if not (value or "").strip():
             problems.append(f"{name}이 비어 있음" if name != "문제" else "문제가 비어 있음")
+    if len(decision.scenes) < 2 or any(not s.caption.strip() for s in decision.scenes):
+        problems.append("컷이 모자라거나 컷 아래 글이 비어 있음")  # 그림은 못 그려도 글만으로 이야기가 이어져야 한다
     if decision.choices:
         if any(not _bare_choice(c) for c in decision.choices):
             problems.append("빈 보기가 있음")

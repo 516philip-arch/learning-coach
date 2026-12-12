@@ -19,6 +19,12 @@ EX = ROOT / "examples"
 BOOK = (EX / "textbook" / "C05_dns_poisoning.md").read_text(encoding="utf-8")
 
 
+def _scenes(says="별마트는 어디 있어요?", n=3):
+    who = {"icon": "browser", "name": "크롬"}, {"icon": "hacker_server", "name": "해커 컴퓨터"}
+    return [dict(left=who[0], right=who[1], says=says, reply="보여 주지 못해요", blocked=True, caption=f"{i}번 글이에요.")
+            for i in range(1, n + 1)]
+
+
 def test_redact():
     cases = {
         "OPENAI_API_KEY=abc123def456": "abc123def456",
@@ -260,7 +266,7 @@ def test_unknown_essay_asks_with_few_choices():
     assert question_format({"format": "서술", "result": "반"}, 1) == "객관식"
     ledger = Ledger(load_json(EX / "ledger.json"))
     cands = [{"concept_id": "C05", "format": SHORT_CHOICE}]
-    base = dict(action="act", concept_id="C05", reason="r", style="새 방식", explanation="설명", question="q",
+    base = dict(action="act", concept_id="C05", reason="r", style="새 방식", explanation="설명", scenes=_scenes(), question="q",
                 answer="가", quote="가짜 대답은 HTTPS 첫인사에서 들통난다.")
     assert check(Decision(**base, choices=["가", "나", "다"]), ledger, cands, EX / "textbook") == []
     assert check(Decision(**base, choices=["가", "나", "다", "라"]), ledger, cands, EX / "textbook")
@@ -331,7 +337,7 @@ def _queue_coach(run: Path):
 
     patched = (pl.judge, pl.verify.check)
     pl.judge = lambda *a, **k: (Decision(action="act", concept_id="C11", reason="4일 쉬고 돌아옴", style="비유",
-                                         explanation="설명", quote="인용", quote_file="C11_rag.md",
+                                         explanation="설명", scenes=_scenes(), quote="인용", quote_file="C11_rag.md",
                                          question="문제", choices=["가", "나", "다", "라"], answer="가"),
                                 {"tokens_in": 0})
     pl.verify.check = lambda *a, **k: []
@@ -559,7 +565,7 @@ def _judged_coach(out_dir: Path, seen: list | None = None, approver=None, **chan
         book = textbook_dir / Path(ledger.concept(first["concept_id"])["textbook"]).name
         quote = next(x for x in _book_lines(book.read_text(encoding="utf-8")) if len(x) >= 15 and x.endswith("."))
         n = {"서술": 0, "객관식": 4}.get(first["format"], 3)
-        card = dict(action="act", concept_id=first["concept_id"], reason="이유", style="시험 방식", explanation="설명",
+        card = dict(action="act", concept_id=first["concept_id"], reason="이유", style="시험 방식", explanation="설명", scenes=_scenes(),
                     quote=quote, quote_file=book.name, question="문제", choices=["가", "나", "다", "라"][:n], answer="가",
                     bundle_ids=[c["concept_id"] for c in candidates[1:]])
         return Decision(**{**card, **change}), {"tokens_in": 0}
@@ -768,7 +774,7 @@ def test_verify_blocks_incomplete_cards():
     from coach.verify import check
 
     ledger = Ledger(load_json(EX / "ledger.json"))
-    good = dict(action="act", concept_id="C05", reason="r", style="장면 따라가기 (지난 두 번은 정의 설명)", explanation="설명",
+    good = dict(action="act", concept_id="C05", reason="r", style="장면 따라가기 (지난 두 번은 정의 설명)", explanation="설명", scenes=_scenes(),
                 quote="가짜 대답은 HTTPS 첫인사에서 들통난다.", question="q", answer="나", choices=["가", "나", "다", "라"])
 
     def bad(fmt="객관식", **kw):
@@ -776,7 +782,7 @@ def test_verify_blocks_incomplete_cards():
 
     assert bad() == [] and bad(answer="2. 나") == [] and bad(answer="2번") == []
     assert bad("서술", choices=[], answer="모범 답") == []
-    for kw in ({"explanation": " "}, {"answer": ""}, {"question": ""}, {"answer": "마"}, {"answer": "5번"},
+    for kw in ({"explanation": " "}, {"scenes": []}, {"scenes": [{**s, "caption": " "} for s in _scenes()]}, {"answer": ""}, {"question": ""}, {"answer": "마"}, {"answer": "5번"},
                {"choices": ["가", "나", "나", "라"]}, {"choices": ["가", "나", "", "라"]},
                {"style": "정의 설명(다시 풀어 쓴 정의)"}, {"style": "다시 정의 설명"}, {"style": "정의설명"},
                {"quote": "해커 서버는 byeolmart.com 이름의 진짜 인증서를 받을 수 없어서"},
@@ -848,7 +854,7 @@ def test_concept_without_textbook_does_not_block_reviews():
                         return good(ledger, profile, event, situation, candidates, book_dir)
                     seen.append((event["event_id"], [c["concept_id"] for c in candidates]))
                     return Decision(action="act", concept_id=candidates[0]["concept_id"], reason="r", style="새 방식",
-                                    explanation="설명", quote="교재에 없는 문장을 지어냈습니다.", question="q",
+                                    explanation="설명", scenes=_scenes(), quote="교재에 없는 문장을 지어냈습니다.", question="q",
                                     choices=["가", "나", "다", "라"], answer="가"), {"tokens_in": 0}
 
                 pl.judge = fake
@@ -878,7 +884,7 @@ def test_failed_correction_keeps_earlier_card_and_approval():
             snap = lambda: {p.name: p.read_text(encoding="utf-8")  # noqa: E731
                             for k in ("cards", "approvals") for p in (Path(d) / k).iterdir()}
             before = snap()
-            assert len(before) == 2
+            assert len(before) == 3  # 카드 글 · 그림 · 승인 요청
             fixed = _quiz("F1", LATER, [{"no": 1, "concept_id": "C05", "format": "객관식", "result": "반"},
                                         {"no": 2, "concept_id": "C12", "format": "객관식", "result": "틀림"}])
             ok, pl.judge = pl.judge, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("API 끊김"))
@@ -953,7 +959,7 @@ def test_choices_with_decimals_and_symbols():
     from coach.verify import check, matching_choice
 
     ledger = Ledger(load_json(EX / "ledger.json"))
-    base = dict(action="act", concept_id="C05", reason="r", style="새 방식", explanation="설명", question="q",
+    base = dict(action="act", concept_id="C05", reason="r", style="새 방식", explanation="설명", scenes=_scenes(), question="q",
                 quote="가짜 대답은 HTTPS 첫인사에서 들통난다.")
     cands = [{"concept_id": "C05", "format": "객관식"}]
     for choices in (["1.5초", "2.5초", "3.5초", "4.5초"], [">", "<", ">=", "*"], ["`>`", "`<`", "`*`", "`**`"],
@@ -1040,6 +1046,127 @@ def test_retired_words_and_cost_reasons():
                 assert "ai" not in o and word in gate_reason(o), (ev["event_id"], gate_reason(o), o)
         finally:
             restore()
+
+
+def test_card_picture_is_drawn_by_code():
+    """컷 내용만 받아 코드가 그린다. 넘치거나 모르는 그림이면 그리지 않고 까닭을 말한다. 글은 그림 코드로 새지 않는다."""
+    import typing
+    import xml.dom.minidom
+
+    from coach import picture
+    from coach.judge import Actor
+
+    assert set(typing.get_args(Actor.model_fields["icon"].annotation)) == set(picture.ICONS)
+    for icon in picture.ICONS:
+        xml.dom.minidom.parseString(picture.draw([{**s, "left": {"icon": icon, "name": "이름"}} for s in _scenes()]))
+    svg = picture.draw(_scenes(says="<script>&"))
+    x_mark = "m0-12l-12 12"  # 빨간 X는 막혔을 때만: 나쁜 일이 이루어진 것에 붙으면 거꾸로 읽힌다
+    assert x_mark in svg and x_mark not in picture.draw([{**s, "blocked": False} for s in _scenes()])
+    assert "<script>" not in svg and "&lt;script&gt;&amp;" in svg
+    xml.dom.minidom.parseString(svg)
+    assert picture.problems(_scenes(says="가" * 40)) and picture.problems(_scenes(n=1)) and picture.problems(_scenes(n=5))
+    assert picture.problems([{**s, "note": "함께 못 씀"} for s in _scenes()])
+    assert picture.problems([{**s, "left": {"icon": "dragon", "name": "용"}} for s in _scenes()])
+
+
+def test_only_hacker_side_speaks_in_red():
+    """빨강은 해커 쪽이 한 말에만. 해커를 막은 쪽의 말은 검정이다 (2026-12-12 사용자가 찾은 오류)."""
+    import re
+
+    from coach import picture
+
+    def colors(left, right, **more):
+        svg = picture.draw([dict(left=left, right=right, says="문 열어 주세요", caption="글", **more)] * 2)
+        return {re.sub("[“”]", "", text): color for color, text in re.findall(r'fill="(#\w+)">([^<]+)</text>', svg)}
+
+    hacker, shop = {"icon": "hacker", "name": "해커"}, {"icon": "server", "name": "쇼핑 사이트"}
+    fake = {"icon": "server", "name": "가짜 사이트"}  # AI가 보통 서버로 적어 와도 해커 쪽이다
+    for blocked in (True, False):
+        got = colors(hacker, shop, reply="못 들어와요", blocked=blocked)
+        assert got["문 열어 주세요"] == picture.BAD and got["못 들어와요"] == picture.INK
+        got = colors(shop, fake, reply="못 들어와요", blocked=blocked)
+        assert got["문 열어 주세요"] == picture.INK and got["못 들어와요"] == picture.BAD
+    assert colors(hacker, shop, note="거짓말!")["거짓말!"] == picture.BAD
+    assert colors(shop, hacker, note="덧붙임")["덧붙임"] == picture.INK
+    for icon, name in (("browser", "가짜 사이트"), ("document", "해커 후기")):  # 실제로 AI가 이렇게 적어 온 적이 있다
+        assert colors({"icon": icon, "name": name}, shop)["문 열어 주세요"] == picture.BAD
+    assert "hacker_server" == picture._looks({"icon": "browser", "name": "가짜 사이트"})["icon"]
+    assert colors({"icon": "browser_warn", "name": "가짜 사이트 경고"}, shop)["문 열어 주세요"] == picture.INK
+
+
+def test_blocked_without_reply_still_shows_x():
+    """대답 없이 막힌 컷에도 X가 있다. 없으면 공격이 성공한 것처럼 읽힌다."""
+    from coach import picture
+
+    for more in ({"note": "잠겨 있어요"}, {}):
+        cuts = [{**s, "reply": None, **more} for s in _scenes()]
+        assert picture.draw(cuts).count("m0-12l-12 12") == len(cuts)
+        assert "m0-12l-12 12" not in picture.draw([{**s, "blocked": False} for s in cuts])
+
+
+def test_card_text_keeps_tags_and_links():
+    """카드 글의 <script>가 화면에서 사라지지 않고, 파일 이름에 빈칸이 있어도 그림이 걸린다."""
+    from coach.card import render
+    from coach.judge import Decision
+
+    tag = "<script>를 글자로"
+    d = Decision(action="act", concept_id="C04", reason="r", style="(비유)", title=tag, explanation=tag, question=tag, quote=tag,
+                 choices=[tag, "'<' 기호", "`<b>` 표시"], answer=tag, scenes=[{**s, "caption": tag} for s in _scenes(says=tag)])
+    md = render(d, {"name": "XSS", "textbook": "C04_xss.md"}, "객관식", {"event_id": "Q 1", "at": AT}, "Q 1_C04.svg")
+    assert "<script>" not in md and "&lt;script>를 글자로" in md
+    assert "'<' 기호" in md and "`<b>` 표시" in md and "](Q%201_C04.svg)" in md and "## 다시 설명할게요 ((비유))" in md
+
+
+def test_card_has_one_story_and_no_inside_words():
+    """카드에는 그림 · 컷마다 붙은 글 · 쉬운 '왜 지금'만 나온다. 개념 번호가 든 판단 이유는 기록에만 남는다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d), scenes=_scenes(), title="어디서 들통날까", reason="C05는 세 후보 중 가장 약함",
+                                       style="장면 따라가기 (지난번은 정의)")
+        try:
+            o = coach.handle(_one("F1", AT, "모름"))
+        finally:
+            restore()
+        md = (Path(d) / "cards" / "F1_C05.md").read_text(encoding="utf-8")
+        assert (Path(d) / "cards" / "F1_C05.svg").read_text(encoding="utf-8").startswith("<svg")
+        assert "](F1_C05.svg)" in md and "1. 1번 글이에요." in md and "# 오늘의 복습: 어디서 들통날까" in md
+        assert "지난 퀴즈 두 번에서 막힌 내용이에요." in md and "(장면 따라가기)" in md
+        assert "C05는" not in md and "C05는" in o["ai_decision"]["reason"]
+        assert coach.ledger.concept("C05")["explanations"][-1]["about"] == "어디서 들통날까"
+
+
+def test_card_goes_out_even_without_picture():
+    """그림을 그릴 수 없어도 글이 있으니 카드는 낸다. 까닭은 기록에 남는다."""
+    with tempfile.TemporaryDirectory() as d:
+        coach, restore = _judged_coach(Path(d), scenes=_scenes(says="가" * 40))
+        try:
+            o = coach.handle(_one("F1", AT, "모름"))
+        finally:
+            restore()
+        assert o["decision"] == "act" and [p.suffix for p in (Path(d) / "cards").iterdir()] == [".md"]
+        assert any("그림을 그리지 못해" in n for n in o["notes"])
+        assert "1. 1번 글이에요." in (Path(d) / "cards" / "F1_C05.md").read_text(encoding="utf-8")
+
+
+def test_failed_event_leaves_no_picture():
+    """카드를 낸 뒤 처리에 실패하면 글과 그림을 함께 거둔다."""
+    with tempfile.TemporaryDirectory() as d:
+        def broken(*a):
+            raise RuntimeError("승인 화면 끊김")
+        coach, restore = _judged_coach(Path(d), approver=broken, scenes=_scenes())
+        try:
+            assert coach.handle(_one("F1", AT, "모름"))["decision"] == "error"
+        finally:
+            restore()
+        assert not list((Path(d) / "cards").iterdir())
+
+
+def test_approval_page_shows_picture():
+    """승인함에도 같은 그림과 글이 나오고, 글 속 기호는 화면 코드로 바뀌지 않는다."""
+    from approve_server import render_explanation
+
+    page = render_explanation({"scenes": _scenes(says="<b>안녕"), "explanation": "끝 <i>말"})
+    assert "<svg" in page and "<li>1번 글이에요.</li>" in page and "<b>안녕" not in page and "<i>말" not in page
+    assert render_explanation({"explanation": "옛 카드"}) == "<p>옛 카드</p>"  # 그림이 없던 때의 승인 요청
 
 
 if __name__ == "__main__":

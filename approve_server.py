@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+from coach import picture  # noqa: E402
 from coach.approvals import decide, finish_abandoned, requests  # noqa: E402
 
 PORT = 8765
@@ -84,7 +85,7 @@ CSS = """
         --accent:#1f6f5c; --accent-ink:#fff; --warn:#9a3b1f; --soft:#eef5f2; }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--ink);
-       font:16px/1.6 "Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;
+       font:16px/1.6 "Pretendard","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;
        word-break:keep-all; overflow-wrap:anywhere; }
 main { max-width:760px; margin:0 auto; padding:32px 20px 64px; }
 h1 { font-size:26px; margin:0 0 4px; }
@@ -108,6 +109,8 @@ h2 { font-size:18px; margin:32px 0 12px; }
 .why b { display:block; font-size:14px; color:var(--muted); font-weight:600; }
 details.card { border-top:1px solid var(--line); padding-top:10px; margin:12px 0 4px; }
 details.card summary { cursor:pointer; color:var(--accent); font-weight:600; }
+details.card svg { display:block; width:100%; max-width:640px; height:auto; margin:12px 0; }
+details.card ol.cuts { padding-left:24px; } details.card ol.cuts li { margin:6px 0; }
 blockquote { margin:10px 0; padding:6px 14px; border-left:3px solid var(--line); color:var(--muted); }
 .actions { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-start; margin-top:16px; }
 .actions form { margin:0; }
@@ -154,6 +157,14 @@ setInterval(async () => {
 """
 
 
+def render_explanation(req: dict) -> str:
+    """카드의 설명 부분: 세 컷 그림(있으면) → 컷마다 붙은 글 → 이름을 알려 주는 말."""
+    scenes = req.get("scenes") or []
+    drawn = picture.draw(scenes) if scenes and not picture.problems(scenes) else ""
+    cuts = "".join(f"<li>{esc(s.get('caption'))}</li>" for s in scenes)
+    return drawn + (f'<ol class="cuts">{cuts}</ol>' if cuts else "") + f'<p>{esc(req.get("explanation"))}</p>'
+
+
 def render_item(req: dict, token: str) -> str:
     hidden = (f'<input type="hidden" name="token" value="{esc(token)}">'
               f'<input type="hidden" name="run" value="{esc(req["_run_dir"].name)}">'
@@ -165,7 +176,8 @@ def render_item(req: dict, token: str) -> str:
     card = f"""
       <details class="card"><summary>코치가 낸 복습 카드 보기</summary>
         <p><b>설명 방식:</b> {esc(req.get("style"))}</p>
-        <p>{esc(req.get("explanation"))}</p>
+        {f"<p><b>{esc(req['title'])}</b></p>" if req.get("title") else ""}
+        {render_explanation(req)}
         {quote}
         <p><b>문제 ({esc(req.get("format"))}):</b> {esc(req.get("question"))}</p>
         {f"<ol>{choices}</ol>" if choices else ""}
